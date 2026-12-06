@@ -173,17 +173,42 @@ export function parseOps(raw: string, allowedIds: Set<string>): Op[] {
   return out
 }
 
+/** User-facing explanation for common Supabase setup problems (no secrets included). */
+function explainStoreError(err: unknown) {
+  const msg = err instanceof Error ? err.message : String(err)
+  if (isQuotaError(err)) return 'Supabase 무료 사용량을 초과했습니다.'
+  if (/schema cache|does not exist|relation .* not exist|Could not find the (table|function)/i.test(msg))
+    return 'Supabase에 기억용 표가 없습니다. Supabase SQL Editor에서 001_memory.sql을 실행하세요.'
+  if (/invalid api key|jwt|apikey|unauthorized|no api key/i.test(msg))
+    return 'Supabase 키가 올바르지 않습니다. SUPABASE_SERVICE_ROLE_KEY에 service_role(또는 sb_secret_) 키를 넣었는지 확인하세요.'
+  if (/permission denied|row-level security/i.test(msg))
+    return 'Supabase 권한 오류입니다. anon/publishable 키가 아니라 service_role(또는 sb_secret_) 키를 넣어야 합니다.'
+  if (/fetch failed|ENOTFOUND|getaddrinfo|Invalid URL|ECONNREFUSED/i.test(msg))
+    return 'Supabase 주소에 연결할 수 없습니다. SUPABASE_URL(https://xxxx.supabase.co)을 확인하세요.'
+  return `기억 저장소 오류: ${msg.slice(0, 200)}`
+}
+
 function isQuotaError(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err)
   return /read-only transaction|quota|exceed|limit reached|402|restricted/i.test(msg)
 }
 
 export function createMemory(generateJson: (system: string, user: string) => Promise<string>, injected?: Store | null) {
-  const url = process.env.SUPABASE_URL || ''
+  // Accept common paste mistakes: spaces, trailing slash, or the /rest/v1 suffix.
+  const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '')
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || ''
-  const store: Store | null =
-    injected !== undefined ? injected : url && key ? supabaseStore(createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })) : null
   let lastError = ''
+  let store: Store | null = null
+  if (injected !== undefined) store = injected
+  else if (url && key) {
+    try {
+      store = supabaseStore(createClient(url, key.trim(), { auth: { persistSession: false, autoRefreshToken: false } }))
+    } catch (err) {
+      // Bad SUPABASE_URL must not crash the server; chat keeps working without memory.
+      lastError = `init: ${err instanceof Error ? err.message : String(err)}`
+      console.error('[memory]', lastError)
+    }
+  }
   let quotaExceeded = false
 
   function recordError(where: string, err: unknown) {
@@ -292,16 +317,14 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
         if (!res.headersSent) res.json(body ?? { ok: true })
       } catch (err) {
         recordError(`${req.method} ${req.path}`, err)
-        res.status(isQuotaError(err) ? 507 : 500).json({
-          error: isQuotaError(err) ? 'Supabase 무료 사용량을 초과했습니다.' : '기억 저장소 오류가 발생했습니다.',
-        })
+        res.status(isQuotaError(err) ? 507 : 500).json({ error: explainStoreError(err) })
       }
     }
   const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
   const projectParam = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, 60) : null)
 
   router.get('/memory/status', (_req, res) => {
-    res.json({ configured: Boolean(store), quotaExceeded, lastError })
+    res.json({ configured: Boolean(store), quotaExceeded, lastError: lastError ? explainStoreError(new Error(lastError)) : '' })
   })
   router.get(
     '/memories',

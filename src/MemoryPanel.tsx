@@ -40,7 +40,7 @@ export default function MemoryPanel({ open, onClose, project, onProjectChange, o
       run(async () => {
         const status = await memoryApi.status()
         setNotice(status.quotaExceeded ? 'Supabase 무료 사용량을 초과했습니다. 새 기억이 저장되지 않을 수 있습니다.' : null)
-        if (!status.configured) throw new Error('Supabase가 아직 연결되지 않았습니다. Render 환경변수를 설정하세요.')
+        if (!status.configured) throw new Error(status.lastError || 'Supabase가 아직 연결되지 않았습니다. Render 환경변수를 설정하세요.')
         if (tab === 'memories') setMemories(await memoryApi.list(project, query.trim()))
         else if (query.trim()) setHits(await memoryApi.searchMessages(query.trim()))
         else {
