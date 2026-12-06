@@ -84,3 +84,8 @@ $$;
 -- Functions are for the server only.
 revoke execute on function search_memories(text, text, text, int) from public, anon, authenticated;
 revoke execute on function search_messages(text, text, int) from public, anon, authenticated;
+grant usage on schema public to service_role;
+grant select, insert, update, delete on table conversations, messages, memories to service_role;
+grant usage, select on all sequences in schema public to service_role;
+grant execute on function search_memories(text, text, text, int) to service_role;
+grant execute on function search_messages(text, text, int) to service_role;
