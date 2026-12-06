@@ -1,0 +1,33 @@
+{
+  "name": "jarvis",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b tsconfig.app.json tsconfig.node.json && vite build && tsc -p tsconfig.server.json",
+    "preview": "vite preview",
+    "dev:server": "tsc -p tsconfig.server.json && node server-dist/index.js",
+    "start": "node server-dist/index.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "express": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

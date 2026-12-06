@@ -1,0 +1,23 @@
+# JARVIS
+
+개인 AI 비서 웹앱 (1단계: 텍스트 대화).
+
+- 프론트엔드: React + Vite + TypeScript + Tailwind CSS (`src/`)
+- 서버: Node.js + Express + Claude API (`server/`), API 키는 서버 환경변수로만 관리
+
+## 로컬 실행
+
+```bash
+npm install
+export ANTHROPIC_API_KEY=...   # .env.example 참고
+npm run dev:server             # API 서버 :3001
+npm run dev                    # 프론트 :5173 (/api 프록시)
+```
+
+## 빌드 / 배포
+
+```bash
+npm run build && npm start     # :3001 에서 프론트+API 함께 제공
+```
+
+Render: 저장소 연결 후 `render.yaml` 사용, `ANTHROPIC_API_KEY`(필수)와 `APP_ACCESS_TOKEN`(권장) 설정.

@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy-950: #030814;
+  --color-navy-900: #071226;
+  --color-navy-800: #0c1c38;
+  --font-sans: "Pretendard", "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif;
+}
+
+html, body, #root { height: 100%; }
+body {
+  @apply bg-navy-950 text-slate-100 antialiased;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgb(14 165 233 / 0.18), transparent),
+    radial-gradient(ellipse 60% 40% at 100% 100%, rgb(45 212 191 / 0.08), transparent);
+  background-attachment: fixed;
+}
+
+.grid-overlay {
+  background-image:
+    linear-gradient(rgb(56 189 248 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(56 189 248 / 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
+}
+
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+@keyframes pulse-glow {
+  0%, 100% { opacity: .6; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+.animate-spin-slow { animation: spin-slow 12s linear infinite; }
+.animate-spin-rev { animation: spin-slow 18s linear infinite reverse; }
+.animate-pulse-glow { animation: pulse-glow 2.4s ease-in-out infinite; }

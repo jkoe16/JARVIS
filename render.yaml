@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: jarvis
+    runtime: node
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: APP_ACCESS_TOKEN
+        sync: false
