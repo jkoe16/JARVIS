@@ -43,7 +43,12 @@ export function looksLikeAction(text: string): boolean {
     /(완료|진행중|진행|보류|할일|대기|시작|todo|done)(으로|로|처리|상태)/i.test(t) ||
     /상태(를|좀)?(바꿔|변경|수정)/.test(t) ||
     /(끝났|끝냈|마쳤|다했|완료했)(어|다|음|습니다|요)/.test(t)
-  return (subject && verb) || statusChange
+  // Mail (Gmail connector): "안 읽은 메일 확인해줘", "철수 메일 읽어줘", "a@b.com에 초안 써줘".
+  // Writing help without a recipient goes to the planner too, which answers "none" so it falls back to chat.
+  const mail =
+    /(메일|이메일|지메일|gmail|편지함|받은편지)/i.test(t) &&
+    /(확인|읽어|보여|검색|찾아|알려|왔|온거|있어|있나|초안|써줘|작성|보내|발송|답장)/.test(t)
+  return (subject && verb) || statusChange || mail
 }
 
 export class ActionError extends Error {

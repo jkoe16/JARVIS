@@ -265,11 +265,11 @@ async function generateJson(system: string, user: string): Promise<string> {
 
 const memory = createMemory(generateJson)
 app.use('/api', memory.router)
-// Task execution engine: allowlisted project tools only, changes need approval.
-const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson, describeError })
-app.use('/api', actions.router)
 // App connector manager (separate module; in-memory state, no DB). Most apps are listed as 'planned' only.
 const connectors = createConnectors({ db: memory.db })
+// Task execution engine: allowlisted project tools + capabilities of connected apps (Gmail...); changes need approval.
+const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson, describeError, connectors: connectors.manager })
+app.use('/api', actions.router)
 app.use('/api', connectors.router)
 app.use(connectors.publicRouter) // /oauth/google/callback (outside /api: Google redirects without the app token)
 

@@ -41,11 +41,11 @@ export default function ActionCard({ run, onApprove, onCancel }: { run: ActionRu
                 <div className="min-w-0 flex-1">
                   <p className="text-slate-200">
                     {s.description}
-                    <span className={`ml-2 rounded px-1.5 py-px text-[10px] ${s.risk === 'read' ? 'bg-sky-500/15 text-sky-200' : 'bg-amber-500/15 text-amber-200'}`}>{s.risk === 'read' ? '조회' : '변경'}</span>
+                    <span className={`ml-2 rounded px-1.5 py-px text-[10px] ${s.risk === 'read' ? 'bg-sky-500/15 text-sky-200' : s.risk === 'dangerous' ? 'bg-rose-500/20 text-rose-200' : 'bg-amber-500/15 text-amber-200'}`}>{s.risk === 'read' ? '조회' : s.risk === 'dangerous' ? '발송 · 버튼 승인' : '변경'}</span>
                   </p>
                   {s.note && run.status === 'pending' && <p className="text-xs text-amber-200/80">{s.note}</p>}
                   {s.result?.summary && <p className="mt-1 whitespace-pre-wrap text-slate-300">{s.result.summary}</p>}
-                  {s.result?.status === 'succeeded' && s.risk !== 'read' && <p className="text-[11px] text-teal-300/80">{s.result.verified ? '저장 확인됨' : '저장 확인 실패'}</p>}
+                  {s.result?.status === 'succeeded' && s.risk !== 'read' && s.result.verified !== undefined && <p className="text-[11px] text-teal-300/80">{s.result.verified ? '저장 확인됨' : '저장 확인 실패'}</p>}
                 </div>
               </div>
             </li>

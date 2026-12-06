@@ -234,6 +234,27 @@ export class ConnectorManager {
     return this.runAll(userId, checked)
   }
 
+  /** Checks one call without running it (connected, permission, argument size). For planners that show a plan first. */
+  validate(userId: string, call: Call): { ok: true; name: string; capability: Capability; mode: ConnectorMode } | Fail {
+    const r = this.check(userId, call)
+    return r.ok ? { ok: true, name: r.value.c.info.name, capability: r.value.cap, mode: r.value.c.info.mode } : r
+  }
+
+  /**
+   * Runs calls the user has already approved elsewhere (the task engine's approval card).
+   * Same checks as execute(), but no second approval step. Only for callers that collected approval themselves.
+   */
+  async executeApproved(userId: string, input: Call | Call[]): Promise<ExecOutcome> {
+    const calls = Array.isArray(input) ? input : [input]
+    if (calls.length === 0 || calls.length > MAX_STEPS) return { status: 'rejected', error: `한 번에 1~${MAX_STEPS}단계까지 실행할 수 있습니다.`, code: 'invalid_args' }
+    const checked = this.checkAll(userId, calls)
+    if (!Array.isArray(checked)) {
+      this.log(userId, calls[checked.step] ?? calls[0], 'rejected', checked.error)
+      return checked
+    }
+    return this.runAll(userId, checked)
+  }
+
   cancel(userId: string, callId: string): boolean {
     const u = this.user(userId)
     const p = u.pending.get(callId)

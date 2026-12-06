@@ -1,12 +1,15 @@
 import { Router, type Request, type Response } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { findProject, mentionedProject, type Project, type ProjectStore, type Task, type TaskStatus } from './projects.js'
+import type { ConnectorManager } from './connectors/manager.js'
+import type { Capability, ConnectorMode } from './connectors/types.js'
 
 /**
  * Task execution engine 1.0.
  * command -> AI plan (intent, goal, steps) -> validation against the tool allowlist -> approval (for changes)
  * -> execution -> verification by re-reading the data -> report + history.
- * Only tools in TOOLS can run. No code execution, no files, no outside sending.
+ * Only tools in TOOLS, plus the capabilities of apps the user connected in the Connector Manager
+ * (e.g. gmail.search_mail), can run. No code execution, no files. Sending needs the screen button.
  */
 
 export type Risk = 'read' | 'write' | 'dangerous'
@@ -28,6 +31,7 @@ export type Tool = {
   verify?(ctx: Ctx, args: Args): Promise<boolean>
 }
 
+/** verified: true/false after re-reading the data; absent when the tool has no re-read check (app calls). */
 export type StepResult = { status: 'pending' | 'succeeded' | 'failed' | 'skipped'; summary?: string; verified?: boolean }
 export type Step = { tool: string; label: string; risk: Risk; args: Args; description: string; note?: string; result?: StepResult }
 export type RunStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | 'rejected'
@@ -213,20 +217,103 @@ export const TOOLS: Tool[] = [
 ]
 const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]))
 
+// ---- app connector tools (Connector Manager capabilities as engine tools) ----
+
+const SCOPE_KO: Record<string, string> = { read: '조회', write: '작성', dangerous: '발송·삭제' }
+const argName = (desc: string) => desc.split(' (')[0]
+
+/** Only the arguments the capability declares; strings trimmed, numbers kept. */
+function pickArgs(cap: Capability, args: Args): Args {
+  const out: Args = {}
+  for (const k of Object.keys(cap.args ?? {})) {
+    const v = args[k]
+    if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, 20_000)
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
+  }
+  return out
+}
+
+/** What the approval card shows: every argument in full enough to know what will be sent. */
+function describeCall(app: string, cap: Capability, args: Args): string {
+  const lines = Object.entries(args).map(([k, v]) => {
+    const text = String(v)
+    return `  ${argName(cap.args?.[k] ?? k)}: ${text.length > 600 ? `${text.slice(0, 600)}…` : text}`
+  })
+  return [`${app} ${cap.label}`, ...lines].join('\n')
+}
+
+/** Readable result: mail lists as lines, a read mail with its body. */
+function formatResult(summary: string, data: unknown): string {
+  if (Array.isArray(data) && data.length && data.every((x) => x && typeof x === 'object' && 'subject' in x)) {
+    const rows = (data as { from?: string; subject?: string; unread?: boolean }[]).map(
+      (m) => `· ${m.unread ? '[안읽음] ' : ''}${(m.from ?? '').replace(/\s*<[^>]*>/, '') || '(보낸 사람 없음)'} — ${m.subject || '(제목 없음)'}`,
+    )
+    return [summary, ...rows].join('\n')
+  }
+  const d = data as { body?: unknown; truncated?: boolean } | undefined
+  if (d && typeof d.body === 'string') {
+    const body = d.body.length > 1500 ? `${d.body.slice(0, 1500)}…` : d.body
+    return `${summary}\n${body || '(본문 없음)'}${d.truncated ? '\n(본문이 길어 일부만 표시)' : ''}`
+  }
+  return summary
+}
+
+function connectorError(app: string, cap: Capability, r: { error?: string; code?: string }): string {
+  if (r.code === 'not_connected') return `${app}이(가) 연결되어 있지 않습니다. 상단 '앱' 버튼에서 ${app}을(를) 연결하세요.`
+  if (r.code === 'permission_denied') return `${app} '${SCOPE_KO[cap.scope] ?? cap.scope}' 권한이 꺼져 있습니다. 상단 '앱' 버튼에서 권한을 켜고 다시 연결하세요.`
+  if (r.code === 'auth_required') return `${app} 로그인이 만료되었거나 추가 승인이 필요합니다. 상단 '앱' 버튼에서 다시 연결하세요.`
+  return r.error ?? `${app} 실행 중 오류가 발생했습니다.`
+}
+
+/** One engine tool per app capability. Checks and runs go through the Connector Manager (connection, permission, timeout, log). */
+export function connectorTool(manager: ConnectorManager, appId: string, app: string, cap: Capability): Tool {
+  const argSpec = JSON.stringify(Object.fromEntries(Object.entries(cap.args ?? {})))
+  return {
+    name: `${appId}.${cap.name}`,
+    label: `${app} ${cap.label}`,
+    risk: cap.risk,
+    spec: `${appId}.${cap.name} ${argSpec} — ${app} ${cap.label}${cap.risk === 'dangerous' ? ' (화면 버튼 승인 필요)' : ''}`,
+    async check(ctx, args) {
+      const clean = pickArgs(cap, args)
+      const v = manager.validate(ctx.userId, { connector: appId, capability: cap.name, args: clean })
+      if (!v.ok) return { ok: false, error: connectorError(app, cap, v) }
+      return { ok: true, args: clean, description: describeCall(app, cap, clean) }
+    },
+    async run(ctx, args) {
+      // The engine's approval card was the user's approval; the manager still re-checks connection and permission.
+      const out = await manager.executeApproved(ctx.userId, { connector: appId, capability: cap.name, args })
+      if (out.status === 'rejected') throw new Error(connectorError(app, cap, out))
+      if (out.status !== 'done') throw new Error('예상하지 못한 실행 상태입니다.')
+      const r = out.results[0]
+      if (r.status !== 'succeeded') throw new Error(connectorError(app, cap, r))
+      return { summary: formatResult(r.summary ?? '완료', r.data), changed: cap.risk !== 'read' }
+    },
+  }
+}
+
 /** Things JARVIS must not do (or not without a dedicated, approved tool). Requests for them are refused. */
 // Only requests ("삭제해줘"), not task names that contain the word ("결제 기능", "삭제 버튼").
-const BLOCKED = /((메일|이메일|문자|카톡|메시지).{0,10}(보내|전송|발송)|삭제|지워|포맷|송금|결제|이체|업로드|외부.{0,4}(전송|공유)|(코드|명령어|스크립트|프로그램).{0,6}(실행|돌려)|파일.{0,6}(열어|만들어|수정해|옮겨|복사해)|컴퓨터.{0,6}(꺼|종료|재시작|제어))\s?(해|줘|주세요|하세요|해라|하자|할래|$)/
+const BLOCKED = /((문자|카톡|메시지).{0,10}(보내|전송|발송)|삭제|지워|포맷|송금|결제|이체|업로드|외부.{0,4}(전송|공유)|(코드|명령어|스크립트|프로그램).{0,6}(실행|돌려)|파일.{0,6}(열어|만들어|수정해|옮겨|복사해)|컴퓨터.{0,6}(꺼|종료|재시작|제어))\s?(해|줘|주세요|하세요|해라|하자|할래|$)/
+/** Mail sending: allowed only through a connected mail app's send tool (always approved with the screen button). */
+const MAIL_SEND = /(메일|이메일|답장).{0,10}(보내|전송|발송)\s?(해|줘|주세요|하세요|해라|하자|할래|$)/
 
 export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 명령을 보고 아래 [도구]만으로 실행 계획을 JSON으로 만든다.
 출력 형식 (JSON 하나만):
 {"intent": "action" | "none" | "unsupported", "goal": "사용자가 원하는 결과 한 줄", "steps": [{"tool": "도구 이름", "args": {...}}], "message": "unsupported일 때 이유"}
-사용할 수 있는 도구는 [도구]에 적힌 4개뿐이다. 다른 도구 이름을 만들지 않는다.
+사용할 수 있는 도구는 [도구]에 적힌 것뿐이다. 다른 도구 이름을 만들지 않는다.
 규칙:
-- 명령이 [도구]로 할 수 있는 프로젝트/작업 조회·등록·상태 변경이면 intent "action".
+- 명령이 [도구]로 할 수 있는 일(프로젝트/작업 조회·등록·상태 변경, 연결된 앱 기능)이면 intent "action".
 - 작업 상태 변경은 지원되는 기능이다: "완료로 바꿔줘", "끝났어", "진행 중으로", "보류해줘", "상태 변경해줘" 등은 set_task_status로 계획한다 (완료=done, 진행 중/시작=doing, 보류=on_hold, 할 일=todo). 절대 unsupported로 하지 않는다.
 - "실행 엔진을 사용해서", "승인 카드를 만들어줘", "실제로 실행해줘" 같은 표현은 무시하고 실제 요청(조회/등록/상태 변경)만 계획한다. 승인 절차는 시스템이 알아서 처리한다.
-- 일반 대화, 질문, 조언 요청(예: "작업 순서를 어떻게 정할까?")이면 intent "none", steps [].
-- 도구에 없는 일(메일 발송, 파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
+- 일반 대화, 질문, 조언 요청(예: "작업 순서를 어떻게 정할까?", "이메일 문구 좀 다듬어줘")이면 intent "none", steps [].
+- 메일([도구]에 gmail.* 가 있을 때):
+  · 메일 확인/검색은 gmail.search_mail. query는 Gmail 검색 문법 (안 읽은 메일 is:unread, 보낸 사람 from:이름, 제목 subject:단어, 오늘 newer_than:1d, 이번 주 newer_than:7d). 개수 말이 없으면 max 5.
+  · 특정 메일 읽기는 gmail.read_mail에 query로 찾는다 (예: "철수 메일 읽어줘" → {"query":"from:철수"}). id는 모르면 쓰지 않는다.
+  · 초안 작성은 gmail.draft_mail, 발송은 gmail.send_mail. to는 사용자가 말한 이메일 주소만 쓴다. 주소를 모르면 intent "clarify"로 주소를 묻는다. 지어내지 않는다.
+  · 사용자가 "보내", "발송"이라고 하지 않았으면 send_mail을 쓰지 않는다 (초안이면 draft_mail).
+  · 제목·본문은 사용자가 말한 내용을 바탕으로 정중하게 쓴다.
+- [연결 안 된 앱]에 있는 앱이나 기능이 필요한 요청이면 intent "unsupported", message에 "<앱>이 연결되어 있지 않습니다(또는 <기능> 권한이 꺼져 있습니다). 상단 '앱' 버튼에서 연결하세요."
+- 도구에 없는 일(파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
 - 도구 이름과 인자 이름은 [도구]에 적힌 것만 쓴다. 단계는 최대 ${MAX_STEPS}개.
 - 프로젝트 이름은 [프로젝트]에 있는 이름을 그대로 쓴다. 명령에 프로젝트가 없으면 [현재 프로젝트]를 쓴다.
 - 상태 변경의 task는 [작업]에 있는 작업 이름을 그대로 쓴다. 없는 작업을 지어내지 않는다.
@@ -237,7 +324,11 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 - "로그인 끝났어" → {"intent":"action","goal":"로그인 완료","steps":[{"tool":"set_task_status","args":{"project":"앱","task":"로그인","status":"done"}}]}
 - "결제랑 알림 추가하고 결제는 진행 중으로" → {"intent":"action","goal":"작업 2개 등록, 결제 진행","steps":[{"tool":"add_task","args":{"project":"앱","title":"결제"}},{"tool":"add_task","args":{"project":"앱","title":"알림"}},{"tool":"set_task_status","args":{"project":"앱","task":"결제","status":"doing"}}]}
 - "남은 거 뭐 있어?" → {"intent":"action","goal":"남은 작업 조회","steps":[{"tool":"list_tasks","args":{"project":"앱","status":"todo"}}]}
-- "작업 순서 어떻게 정하면 좋을까?" → {"intent":"none","steps":[]}`
+- "작업 순서 어떻게 정하면 좋을까?" → {"intent":"none","steps":[]}
+예시 (Gmail이 연결되어 있을 때):
+- "안 읽은 메일 확인해줘" → {"intent":"action","goal":"안 읽은 메일 확인","steps":[{"tool":"gmail.search_mail","args":{"query":"is:unread","max":5}}]}
+- "김팀장 메일 읽어줘" → {"intent":"action","goal":"김팀장 메일 읽기","steps":[{"tool":"gmail.read_mail","args":{"query":"from:김팀장"}}]}
+- "a@b.com에 내일 회의 2시로 변경됐다고 초안 써줘" → {"intent":"action","goal":"회의 변경 안내 초안","steps":[{"tool":"gmail.draft_mail","args":{"to":"a@b.com","subject":"내일 회의 시간 변경 안내","body":"안녕하세요.\\n내일 회의 시간이 2시로 변경되었습니다.\\n감사합니다."}}]}`
 
 export interface RunStore {
   persistent: boolean
@@ -367,17 +458,45 @@ export function createActions(opts: {
   runs?: RunStore
   generateJson: (system: string, user: string) => Promise<string>
   describeError?: (err: unknown) => string
+  /** Connected apps become tools. Only 'real' apps by default (mock apps are for tests). */
+  connectors?: ConnectorManager
+  connectorModes?: ConnectorMode[]
 }) {
-  const { store, generateJson } = opts
+  const { store, generateJson, connectors } = opts
+  const connectorModes = opts.connectorModes ?? ['real']
   const describe = (err: unknown) => opts.describeError?.(err) ?? (err instanceof Error ? err.message : '알 수 없는 오류')
   const runs = opts.runs ?? fallbackRunStore(opts.db ? supabaseRunStore(opts.db) : null)
+  const ctxFor = (userId: string): Ctx => ({ userId, store: store as ProjectStore }) // project tools are offered only when store exists
+
+  /**
+   * Tools for this user. planner: what the planner AI may use (project tools if the DB is set, plus capabilities
+   * of connected apps). all: also apps that are not connected, so a step planned earlier fails with a clear reason.
+   */
+  function toolsFor(userId: string) {
+    const apps = connectors ? connectors.list(userId).filter((c) => connectorModes.includes(c.mode)) : []
+    const appTools = apps.flatMap((a) =>
+      a.capabilities.map((cap) => ({ usable: a.state === 'connected' && a.grantedScopes.includes(cap.scope), tool: connectorTool(connectors!, a.id, a.name, cap) })),
+    )
+    const base = store ? TOOLS : []
+    const off = apps.flatMap((a) =>
+      a.state !== 'connected'
+        ? [`${a.name} (${a.capabilities.map((c) => c.label).join(', ')})`]
+        : a.capabilities.filter((c) => !a.grantedScopes.includes(c.scope)).map((c) => `${a.name} ${c.label} (권한 꺼짐)`),
+    )
+    return {
+      planner: [...base, ...appTools.filter((x) => x.usable).map((x) => x.tool)],
+      all: new Map([...base, ...appTools.map((x) => x.tool)].map((t) => [t.name, t])),
+      off,
+    }
+  }
 
   function report(run: Run): string {
     if (run.status === 'rejected') return run.report
     const lines = run.steps.map((s) => {
       const r = s.result
       const mark = r?.status === 'succeeded' ? '✓' : r?.status === 'failed' ? '✗' : r?.status === 'skipped' ? '–' : '·'
-      return `${mark} ${s.label}: ${r?.summary ?? s.description}${r?.status === 'succeeded' && s.risk !== 'read' ? (r.verified ? ' (저장 확인됨)' : ' (확인 실패)') : ''}`
+      const check = r?.status === 'succeeded' && s.risk !== 'read' && r.verified !== undefined ? (r.verified ? ' (저장 확인됨)' : ' (확인 실패)') : ''
+      return `${mark} ${s.label}: ${r?.summary ?? s.description}${check}`
     })
     const ok = run.steps.filter((s) => s.result?.status === 'succeeded').length
     const bad = run.steps.filter((s) => s.result?.status === 'failed')
@@ -392,23 +511,24 @@ export function createActions(opts: {
   }
 
   async function execute(userId: string, run: Run, via?: 'button' | 'voice'): Promise<Run> {
-    const ctx = { userId, store: store! }
+    const ctx = ctxFor(userId)
+    const tools = toolsFor(userId).all
     let failed = false
     for (const step of run.steps) {
       if (failed) {
         step.result = { status: 'skipped', summary: '앞 단계 실패로 실행하지 않음' }
         continue
       }
-      const tool = TOOL_MAP.get(step.tool)
+      const tool = tools.get(step.tool)
       try {
         if (!tool) throw new Error('허용되지 않은 도구입니다.')
         // Re-check right before running: the data may have changed since the plan was made.
         const checked = await tool.check(ctx, step.args)
         if (!checked.ok) throw new Error(checked.error)
         const out = await tool.run(ctx, checked.args)
-        const verified = tool.verify ? await tool.verify(ctx, checked.args) : true
-        step.result = { status: verified ? 'succeeded' : 'failed', summary: verified ? out.summary : `${out.summary} 하지만 저장 확인에 실패했습니다.`, verified }
-        if (!verified) failed = true
+        const verified = tool.verify ? await tool.verify(ctx, checked.args) : undefined
+        step.result = { status: verified === false ? 'failed' : 'succeeded', summary: verified === false ? `${out.summary} 하지만 저장 확인에 실패했습니다.` : out.summary, ...(verified === undefined ? {} : { verified }) }
+        if (verified === false) failed = true
       } catch (err) {
         step.result = { status: 'failed', summary: err instanceof Error ? err.message : '실행 중 오류가 발생했습니다.' }
         failed = true
@@ -432,13 +552,20 @@ export function createActions(opts: {
 
   /** Plans a command. Read-only plans run right away; plans that change data wait for approval. */
   async function plan(userId: string, command: string, selected: string, recent: string[] = []): Promise<{ kind: 'none' } | { kind: 'run'; run: Run }> {
-    const ctx = { userId, store: store! }
-    const projects = await store!.listProjects(userId)
+    const ctx = ctxFor(userId)
+    const tools = toolsFor(userId)
+    const projects = store ? await store.listProjects(userId) : []
     const current = selected ? findProject(projects, selected) : mentionedProject(projects, command)
-    const tasks = current ? await store!.listTasks(userId, current.id) : []
+    const tasks = current && store ? await store.listTasks(userId, current.id) : []
     const base = { command, intent: 'action', goal: '', needs_approval: false, report: '', executed_at: null }
     if (BLOCKED.test(command)) {
-      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: '이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경입니다. (메일 발송, 삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)' })
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: '이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경과 연결된 앱의 기능(예: Gmail 조회·초안·승인 후 발송)입니다. (삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)' })
+      return { kind: 'run', run }
+    }
+    if (MAIL_SEND.test(command) && !tools.planner.some((t) => t.name.endsWith('.send_mail'))) {
+      const gmail = connectors?.get(userId, 'gmail')
+      const why = gmail?.state === 'connected' ? "Gmail '발송' 권한이 꺼져 있습니다. 상단 '앱' 버튼에서 발송 권한을 켜고 다시 연결하세요." : "Gmail이 연결되어 있지 않습니다. 상단 '앱' 버튼에서 Gmail을 연결하세요."
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: `메일을 보낼 수 없습니다. ${why}` })
       return { kind: 'run', run }
     }
     let raw: string
@@ -446,7 +573,8 @@ export function createActions(opts: {
       raw = await generateJson(
       PLANNER_PROMPT,
       [
-        `[도구]\n${TOOLS.map((t) => `- ${t.spec}`).join('\n')}`,
+        `[도구]\n${tools.planner.map((t) => `- ${t.spec}`).join('\n') || '(없음)'}`,
+        `[연결 안 된 앱] ${tools.off.join(', ') || '(없음)'}`,
         `[프로젝트] ${projects.map((p) => `${p.name}(${PROJECT_STATUS_KO[p.status] ?? p.status})`).join(', ') || '(없음)'}`,
         `[현재 프로젝트] ${current?.name ?? '(없음)'}`,
         `[작업] ${tasks.map((t) => `${t.title}(${TASK_STATUS_KO[t.status]})`).join(' / ') || '(없음)'}`,
@@ -461,7 +589,8 @@ export function createActions(opts: {
     }
     const p = parsePlan(raw)
     // A plan with valid allowlisted steps is a task even if the AI labelled it otherwise.
-    if (p.intent !== 'action' && p.steps.length && p.steps.every((s) => TOOL_MAP.has(s.tool))) p.intent = 'action'
+    const allowed = new Map(tools.planner.map((t) => [t.name, t]))
+    if (p.intent !== 'action' && p.steps.length && p.steps.every((s) => allowed.has(s.tool))) p.intent = 'action'
     if (p.intent === 'clarify') {
       const run = await runs.create(userId, { ...base, intent: 'clarify', goal: p.goal, status: 'rejected', steps: [], report: `확인이 필요합니다: ${p.message || '어떤 작업인지 정확히 말씀해 주세요.'}` })
       return { kind: 'run', run }
@@ -474,13 +603,15 @@ export function createActions(opts: {
     const steps: Step[] = []
     const errors: string[] = []
     for (const s of p.steps.slice(0, MAX_STEPS)) {
-      const tool = TOOL_MAP.get(s.tool)
+      // An app capability that exists but isn't usable goes through its check, which says why (not connected / permission off).
+      const tool = allowed.get(s.tool) ?? (s.tool.includes('.') ? tools.all.get(s.tool) : undefined)
       if (!tool) {
         errors.push(`허용되지 않은 도구: ${s.tool || '(없음)'}`)
         continue
       }
-      // A plan without a project uses the selected/mentioned one.
-      const args = { ...s.args, ...(tool.name !== 'list_projects' && !str(s.args.project, 60) && current ? { project: current.name } : {}) }
+      // A plan without a project uses the selected/mentioned one (project tools only).
+      const projectTool = TOOL_MAP.has(tool.name) && tool.name !== 'list_projects'
+      const args = { ...s.args, ...(projectTool && !str(s.args.project, 60) && current ? { project: current.name } : {}) }
       const c = await tool.check(ctx, args)
       // A status change for a task that an earlier step of this plan creates is checked again right before it runs.
       const earlier = tool.name === 'set_task_status' && !c.ok ? dependsOnEarlier(steps, { ...s.args, project: args.project }) : null
@@ -535,7 +666,8 @@ export function createActions(opts: {
 
   const router = Router()
   const handle = (fn: (req: Request, res: Response, userId: string) => Promise<unknown>) => async (req: Request, res: Response) => {
-    if (!store) {
+    // Project tools need Supabase; app tools (Gmail...) work without it.
+    if (!store && !connectors) {
       res.status(503).json({ error: '작업 실행에는 Supabase 설정이 필요합니다 (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).' })
       return
     }
@@ -599,5 +731,5 @@ export function createActions(opts: {
     handle(async (_req, _res, userId) => ({ runs: await runs.list(userId, 30), persistent: runs.persistent })),
   )
 
-  return { enabled: Boolean(store), plan, approve, cancel, router, runs }
+  return { enabled: Boolean(store || connectors), plan, approve, cancel, router, runs }
 }

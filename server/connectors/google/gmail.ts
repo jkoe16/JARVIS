@@ -117,8 +117,15 @@ export function gmailConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetch
   }
 
   async function read(ctx: ConnectorContext, args: Args): Promise<ExecResult> {
-    const id = str(args.id, 100)
-    if (!/^[0-9a-zA-Z]+$/.test(id)) return { ok: false, error: '메일 ID가 올바르지 않습니다.', code: 'invalid_args' }
+    let id = str(args.id, 100)
+    const query = str(args.query, 500)
+    if (!id && query) {
+      // "Read the latest mail from X": the newest message matching the search.
+      const list = await call<{ messages?: { id: string }[] }>(ctx, 'read', `/messages?${new URLSearchParams({ maxResults: '1', q: query })}`)
+      id = list.messages?.[0]?.id ?? ''
+      if (!id) return { ok: false, error: `'${query}'에 맞는 메일이 없습니다.`, code: 'not_found' }
+    }
+    if (!/^[0-9a-zA-Z]+$/.test(id)) return { ok: false, error: '메일 ID나 검색어가 필요합니다.', code: 'invalid_args' }
     const m = await call<Message>(ctx, 'read', `/messages/${id}?format=full`)
     const body = bodyText(m.payload)
     const data = { id: m.id, from: header(m, 'From'), to: header(m, 'To'), subject: header(m, 'Subject'), date: header(m, 'Date'), body: body.slice(0, MAX_BODY), truncated: body.length > MAX_BODY }
@@ -162,7 +169,7 @@ export function gmailConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetch
           c.name === 'search_mail'
             ? { query: 'Gmail 검색어 (예: from:a@b.com is:unread)', max: `최대 개수 (1~${MAX_RESULTS})` }
             : c.name === 'read_mail'
-              ? { id: '메일 ID' }
+              ? { query: 'Gmail 검색어 (가장 최근 1개를 읽음)', id: '메일 ID (선택)' }
               : { to: '받는 사람 이메일 (쉼표로 여러 명)', subject: '제목', body: '본문' },
       })),
     },

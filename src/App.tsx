@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { ChatError, setToken, streamChat, type Message } from './lib/chat'
 import MemoryPanel from './MemoryPanel'
+import ConnectorsPanel from './ConnectorsPanel'
+import { restoreConnections, savedScopes } from './lib/connectors'
 import { useVoice } from './lib/voice'
 import HoloAvatar from './HoloAvatar'
 import ActionCard from './ActionCard'
@@ -72,6 +74,7 @@ export default function App() {
   const [conversationId, setConversationId] = useState<string>(() => crypto.randomUUID())
   const [project, setProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '')
   const [panelOpen, setPanelOpen] = useState(false)
+  const [appsOpen, setAppsOpen] = useState(false)
   const [avatarOn, setAvatarOn] = useState(() => localStorage.getItem(AVATAR_KEY) !== 'off')
   const abortRef = useRef<AbortController | null>(null)
   // Voice: a finished utterance is sent like a typed message (latest send via ref).
@@ -82,6 +85,11 @@ export default function App() {
   voice.setOnWake(() => setAvatarOn(true)) // "자비스" brings the hologram up (not saved as a setting)
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Reconnect apps the user connected before (the server forgets connections when it restarts; the login may still be valid).
+  useEffect(() => {
+    void restoreConnections()
+  }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -115,6 +123,7 @@ export default function App() {
       if (looksLikeAction(content)) {
         let run: ActionRun | null
         try {
+          if (Object.keys(savedScopes()).length) await restoreConnections() // the server may have restarted (Render free sleeps)
           const recent = messages.slice(-3).map((m) => `${m.role === 'user' ? '사용자' : 'JARVIS'}: ${m.content.slice(0, 300)}`)
           const out = await actionsApi.plan(content, project, ctrl.signal, recent)
           run = out.kind === 'run' ? out.run : null // planner says it's not a task: answer as chat
@@ -253,6 +262,7 @@ export default function App() {
           <HoloAvatar active={loading || voice.speaking || voice.listening} className="h-[70vmin] w-[70vmin]" />
         </div>
       )}
+      <ConnectorsPanel open={appsOpen} onClose={() => setAppsOpen(false)} />
       <MemoryPanel
         open={panelOpen}
         onClose={() => setPanelOpen(false)}
@@ -318,6 +328,12 @@ export default function App() {
               <path d="M9 10h.01M15 10h.01M9.5 14h5" />
               {!avatarOn && <path d="m3 3 18 18" />}
             </svg>
+          </button>
+          <button
+            onClick={() => setAppsOpen(true)}
+            className="whitespace-nowrap rounded-lg border border-cyan-400/20 px-2.5 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10 sm:px-3"
+          >
+            앱
           </button>
           <button
             onClick={() => setPanelOpen(true)}
