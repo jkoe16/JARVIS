@@ -1,6 +1,8 @@
 export type Role = 'user' | 'assistant'
 export type Message = { role: Role; content: string }
 
+export const authHeaders = (): Record<string, string> => ({ 'x-access-token': getToken() })
+
 const TOKEN_KEY = 'jarvis.accessToken'
 export const getToken = () => localStorage.getItem(TOKEN_KEY) ?? ''
 export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t)
@@ -17,20 +19,21 @@ type StreamEvent =
   | { type: 'text'; text: string }
   | { type: 'notice'; text: string }
   | { type: 'error'; error: string }
-  | { type: 'done' }
+  | { type: 'done'; provider?: string }
 
 /** Streams the assistant reply; calls onText for each chunk. Throws ChatError on failure. */
 export async function streamChat(
   messages: Message[],
   onText: (chunk: string) => void,
   signal: AbortSignal,
+  context: { conversationId: string; project: string },
 ): Promise<string | undefined> {
   let res: Response
   try {
     res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-access-token': getToken() },
-      body: JSON.stringify({ messages }),
+      body: JSON.stringify({ messages, ...context }),
       signal,
     })
   } catch (e) {
@@ -56,7 +59,7 @@ export async function streamChat(
       if (!part.startsWith('data: ')) continue
       const ev = JSON.parse(part.slice(6)) as StreamEvent
       if (ev.type === 'text') onText(ev.text)
-      else if (ev.type === 'notice') notice = ev.text
+      else if (ev.type === 'notice') notice = notice ? `${notice}\n${ev.text}` : ev.text
       else if (ev.type === 'error') throw new ChatError(ev.error)
       else if (ev.type === 'done') return notice
     }

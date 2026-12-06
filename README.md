@@ -21,3 +21,11 @@ npm run build && npm start     # :3001 에서 프론트+API 함께 제공
 ```
 
 Render: 저장소 연결 후 `render.yaml` 사용, `GEMINI_API_KEY`, `GROQ_API_KEY`(둘 중 하나 이상 필수)와 `APP_ACCESS_TOKEN`(권장) 설정.
+
+## 장기 기억 (Supabase, 선택)
+
+1. Supabase 무료 프로젝트 생성 → SQL Editor에서 `supabase/migrations/001_memory.sql` 실행
+2. Render 환경변수에 `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` 추가
+3. 화면 오른쪽 위 **기억** 버튼에서 기억/대화 기록 관리
+
+설정하지 않으면 기억 없이 대화만 동작합니다. `APP_ACCESS_TOKEN`에 쉼표로 여러 토큰을 넣으면 토큰마다 기억이 분리됩니다.

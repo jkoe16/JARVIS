@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { ChatError, setToken, streamChat, type Message } from './lib/chat'
+import MemoryPanel from './MemoryPanel'
+
+const PROJECT_KEY = 'jarvis.project'
 
 const SUGGESTIONS = ['오늘 할 일을 정리하는 방법을 알려줘', '이메일 초안 작성을 도와줘', '간단한 업무 보고서 형식을 만들어줘']
 
@@ -23,6 +26,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [needToken, setNeedToken] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
+  const [conversationId, setConversationId] = useState<string>(() => crypto.randomUUID())
+  const [project, setProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '')
+  const [panelOpen, setPanelOpen] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -59,6 +65,7 @@ export default function App() {
             return next
           }),
         ctrl.signal,
+        { conversationId, project },
       )
       if (notice) setError(notice)
     } catch (e) {
@@ -95,6 +102,12 @@ export default function App() {
     abortRef.current?.abort()
     setMessages([])
     setError(null)
+    setConversationId(crypto.randomUUID())
+  }
+
+  function changeProject(p: string) {
+    setProject(p)
+    localStorage.setItem(PROJECT_KEY, p)
   }
 
   const empty = messages.length === 0
@@ -102,6 +115,20 @@ export default function App() {
   return (
     <div className="relative flex h-dvh flex-col">
       <div className="grid-overlay pointer-events-none fixed inset-0" />
+      <MemoryPanel
+        open={panelOpen}
+        onClose={() => setPanelOpen(false)}
+        project={project}
+        onProjectChange={changeProject}
+        onOpenConversation={(id, p, msgs) => {
+          abortRef.current?.abort()
+          setConversationId(id)
+          changeProject(p)
+          setMessages(msgs)
+          setError(null)
+          setPanelOpen(false)
+        }}
+      />
 
       <header className="relative z-10 flex items-center justify-between border-b border-cyan-400/10 bg-navy-950/60 px-4 py-3 backdrop-blur-md sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))]">
         <div className="flex items-center gap-3">
@@ -116,14 +143,23 @@ export default function App() {
             </p>
           </div>
         </div>
-        {!empty && (
+        <div className="flex items-center gap-2">
+          {project && <span className="hidden max-w-[10rem] truncate rounded-md bg-sky-500/15 px-2 py-1 text-[11px] text-sky-200 sm:inline">{project}</span>}
           <button
-            onClick={reset}
+            onClick={() => setPanelOpen(true)}
             className="rounded-lg border border-cyan-400/20 px-3 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10"
           >
-            새 대화
+            기억
           </button>
-        )}
+          {!empty && (
+            <button
+              onClick={reset}
+              className="rounded-lg border border-cyan-400/20 px-3 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10"
+            >
+              새 대화
+            </button>
+          )}
+        </div>
       </header>
 
       <main className="relative z-10 flex-1 overflow-y-auto">

@@ -1,10 +1,13 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
+import { createHash } from 'node:crypto'
 import { ApiError, GoogleGenAI } from '@google/genai'
+import { createMemory, type ChatMessage } from './memory.js'
 
 const PORT = Number(process.env.PORT) || 3001
-const ACCESS_TOKEN = process.env.APP_ACCESS_TOKEN || ''
+// One or more comma-separated tokens; each token is a separate user with separate memories.
+const ACCESS_TOKENS = (process.env.APP_ACCESS_TOKEN || '').split(',').map((t) => t.trim()).filter(Boolean)
 const MAX_MESSAGES = 200
 const MAX_CHARS = 8000
 // History sent to the AI is trimmed to the most recent messages within this budget,
@@ -16,7 +19,9 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 - 기본적으로 한국어로, 사용자가 다른 언어를 쓰면 그 언어로 답한다.
 - 정중하고 간결하게, 핵심부터 답한다.
 - 모르는 것은 추측하지 말고 모른다고 말한다.
-- 너는 현재 대화만 할 수 있다. 일정 등록, 파일 수정, 외부 전송 같은 실제 작업은 실행할 수 없으므로 실행했다고 말하지 않는다.`
+- 너는 대화와 기억만 할 수 있다. 일정 등록, 파일 수정, 외부 전송 같은 실제 작업은 실행할 수 없으므로 실행했다고 말하지 않는다.
+- 아래에 [기억] 섹션이 있으면 이전 대화에서 저장된 사용자 정보다. 질문과 관련 있을 때만 자연스럽게 활용한다.
+- 사용자가 무언가를 기억하거나 잊어 달라고 하면, 대화가 끝난 뒤 자동으로 반영된다고 짧게 답한다.`
 
 
 // API keys are read from the server environment only; never sent to the browser.
@@ -31,11 +36,12 @@ const QUOTA_COOLDOWN_MS = 10 * 60 * 1000
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null
 
 type Emit = (data: object) => void
+type GenRequest = { system: string; messages: ChatMessage[]; json?: boolean }
 type Provider = {
   name: string
   enabled: boolean
   blockedUntil: number
-  run: (messages: ChatMessage[], emit: Emit, signal: AbortSignal) => Promise<void>
+  run: (req: GenRequest, emit: Emit, signal: AbortSignal) => Promise<void>
 }
 
 /** Error with an HTTP status, so quota errors (429) can trigger fallback. */
@@ -54,12 +60,12 @@ function finishNotice(emit: Emit, reason: string | undefined) {
 }
 
 /** Runs `fn` with the first model that exists; remembers which one worked. */
-function withModels(list: string[], fn: (model: string, messages: ChatMessage[], emit: Emit, signal: AbortSignal) => Promise<void>) {
+function withModels(list: string[], fn: (model: string, req: GenRequest, emit: Emit, signal: AbortSignal) => Promise<void>) {
   let start = 0
-  return async (messages: ChatMessage[], emit: Emit, signal: AbortSignal) => {
+  return async (req: GenRequest, emit: Emit, signal: AbortSignal) => {
     for (let i = start; i < list.length; i++) {
       try {
-        await fn(list[i], messages, emit, signal)
+        await fn(list[i], req, emit, signal)
         start = i
         return
       } catch (err) {
@@ -70,12 +76,12 @@ function withModels(list: string[], fn: (model: string, messages: ChatMessage[],
   }
 }
 
-async function runGemini(model: string, messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
+async function runGemini(model: string, { system, messages, json }: GenRequest, emit: Emit, signal: AbortSignal) {
   try {
     const stream = await gemini!.models.generateContentStream({
       model,
       contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-      config: { systemInstruction: SYSTEM_PROMPT, abortSignal: signal },
+      config: { systemInstruction: system, abortSignal: signal, ...(json ? { responseMimeType: 'application/json' } : {}) },
     })
     let finish: string | undefined
     for await (const chunk of stream) {
@@ -89,14 +95,15 @@ async function runGemini(model: string, messages: ChatMessage[], emit: Emit, sig
   }
 }
 
-async function runGroq(model: string, messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
+async function runGroq(model: string, { system, messages, json }: GenRequest, emit: Emit, signal: AbortSignal) {
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model,
       stream: true,
-      messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
+      messages: [{ role: 'system', content: system }, ...messages],
+      ...(json ? { response_format: { type: 'json_object' } } : {}),
     }),
     signal,
   })
@@ -131,8 +138,6 @@ const app = express()
 app.disable('x-powered-by')
 app.use(express.json({ limit: '1mb' }))
 
-type ChatMessage = { role: 'user' | 'assistant'; content: string }
-
 function validate(body: unknown): ChatMessage[] | string {
   const messages = (body as { messages?: unknown })?.messages
   if (!Array.isArray(messages) || messages.length === 0) return '메시지가 없습니다.'
@@ -160,11 +165,18 @@ function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(start)
 }
 
+/** Stable per-token user id, so each token's data stays separate. No tokens configured = single 'default' user. */
+function userIdFor(token: string) {
+  return ACCESS_TOKENS.length ? 'u_' + createHash('sha256').update(token).digest('hex').slice(0, 24) : 'default'
+}
+
 app.use('/api', (req, res, next) => {
-  if (ACCESS_TOKEN && req.get('x-access-token') !== ACCESS_TOKEN) {
+  const token = req.get('x-access-token') || ''
+  if (ACCESS_TOKENS.length && !ACCESS_TOKENS.includes(token)) {
     res.status(401).json({ error: '접근 권한이 없습니다. 액세스 토큰을 확인하세요.' })
     return
   }
+  res.locals.userId = userIdFor(token)
   next()
 })
 
@@ -180,17 +192,83 @@ app.get('/api/health', (_req, res) => {
   })
 })
 
+/**
+ * Runs the request on the first available provider (Groq, then Gemini).
+ * Falls back on quota (429), server errors, timeouts or unknown models, but only
+ * if nothing was emitted yet, so one reply never mixes two AIs. Returns the provider used.
+ */
+async function generate(req: GenRequest, emit: Emit, signal: AbortSignal): Promise<string> {
+  const now = Date.now()
+  const active = providers.filter((p) => p.enabled)
+  const order = [...active.filter((p) => p.blockedUntil <= now), ...active.filter((p) => p.blockedUntil > now)]
+  let lastErr: unknown = new ProviderError(503, 'no provider available')
+  let sentText = false
+  for (const p of order) {
+    if (!p.enabled) continue
+    // Per-provider signal: aborted by the caller or by no first token in time.
+    const attempt = new AbortController()
+    const onAbort = () => attempt.abort()
+    signal.addEventListener('abort', onAbort)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      attempt.abort()
+    }, FIRST_TOKEN_TIMEOUT_MS)
+    const tracked: Emit = (data) => {
+      clearTimeout(timer)
+      if ((data as { type: string }).type === 'text') sentText = true
+      emit(data)
+    }
+    try {
+      await p.run(req, tracked, attempt.signal)
+      return p.name
+    } catch (rawErr) {
+      if (signal.aborted) throw rawErr
+      const err = timedOut ? new ProviderError(504, 'first token timeout') : rawErr
+      console.error(`[ai:${p.name}]`, err instanceof ProviderError ? `${err.status} ${err.message.slice(0, 300)}` : err)
+      lastErr = err
+      if (err instanceof ProviderError && isAuthError(err)) {
+        // Wrong key or settings: disable instead of retrying on every request.
+        p.enabled = false
+        console.error(`[ai:${p.name}] disabled: check the API key in the environment variables`)
+      }
+      if (err instanceof ProviderError && err.status === 429) p.blockedUntil = Date.now() + QUOTA_COOLDOWN_MS
+      if (sentText) break
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+  throw lastErr
+}
+
+/** Non-streaming JSON helper used by memory extraction (same providers, same fallback). */
+async function generateJson(system: string, user: string): Promise<string> {
+  let out = ''
+  await generate({ system, messages: [{ role: 'user', content: user }], json: true }, (d) => {
+    const ev = d as { type: string; text?: string }
+    if (ev.type === 'text') out += ev.text
+  }, new AbortController().signal)
+  return out
+}
+
+const memory = createMemory(generateJson)
+app.use('/api', memory.router)
+
 app.post('/api/chat', async (req, res) => {
   const result = validate(req.body)
   if (typeof result === 'string') {
     res.status(400).json({ error: result })
     return
   }
-  const active = providers.filter((p) => p.enabled)
-  if (active.length === 0) {
+  if (!providers.some((p) => p.enabled)) {
     res.status(500).json({ error: '사용 가능한 AI가 없습니다. Render 환경변수(GROQ_API_KEY, GEMINI_API_KEY)를 확인하세요.' })
     return
   }
+  const userId: string = res.locals.userId
+  const project = typeof req.body.project === 'string' ? req.body.project.trim().slice(0, 60) : ''
+  const conversationId = typeof req.body.conversationId === 'string' ? req.body.conversationId : ''
+  const userText = result[result.length - 1].content
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -198,9 +276,10 @@ app.post('/api/chat', async (req, res) => {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   })
-  let sentText = false
+  let reply = ''
   const emit: Emit = (data) => {
-    if ((data as { type: string }).type === 'text') sentText = true
+    const ev = data as { type: string; text?: string }
+    if (ev.type === 'text') reply += ev.text
     res.write(`data: ${JSON.stringify(data)}\n\n`)
   }
 
@@ -209,50 +288,22 @@ app.post('/api/chat', async (req, res) => {
     if (!res.writableFinished) controller.abort()
   })
 
-  // Try providers in order; skip one whose free quota recently ran out.
-  // Fall back only if nothing was streamed yet, so a reply is never mixed from two AIs.
-  const now = Date.now()
-  const order = [...active.filter((p) => p.blockedUntil <= now), ...active.filter((p) => p.blockedUntil > now)]
-  let lastErr: unknown
-  for (const p of order) {
-    if (!p.enabled) continue
-    // Per-provider signal: aborted by the client disconnecting or by no first token in time.
-    const attempt = new AbortController()
-    const onClientAbort = () => attempt.abort()
-    controller.signal.addEventListener('abort', onClientAbort)
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      attempt.abort()
-    }, FIRST_TOKEN_TIMEOUT_MS)
-    const emitAndClear: Emit = (data) => {
-      clearTimeout(timer)
-      emit(data)
-    }
-    try {
-      await p.run(result, emitAndClear, attempt.signal)
-      emit({ type: 'done' })
-      res.end()
-      return
-    } catch (rawErr) {
-      if (controller.signal.aborted) return
-      const err = timedOut ? new ProviderError(504, 'first token timeout') : rawErr
-      console.error(`[chat:${p.name}]`, err instanceof ProviderError ? `${err.status} ${err.message.slice(0, 300)}` : err)
-      lastErr = err
-      if (err instanceof ProviderError && isAuthError(err)) {
-        // Wrong key or settings: disable instead of retrying on every request.
-        p.enabled = false
-        console.error(`[chat:${p.name}] disabled: check the API key in the environment variables`)
-      }
-      if (err instanceof ProviderError && err.status === 429) p.blockedUntil = Date.now() + QUOTA_COOLDOWN_MS
-      if (sentText) break
-    } finally {
-      clearTimeout(timer)
-      controller.signal.removeEventListener('abort', onClientAbort)
-    }
+  // Same memories go to whichever AI answers, so switching AI keeps the context.
+  const ctx = await memory.contextFor(userId, project, userText)
+  if (ctx.notice) emit({ type: 'notice', text: ctx.notice })
+  const system = ctx.text ? `${SYSTEM_PROMPT}\n\n${ctx.text}` : SYSTEM_PROMPT
+
+  try {
+    const provider = await generate({ system, messages: result }, emit, controller.signal)
+    emit({ type: 'done', provider })
+    res.end()
+    // Save the new turn and extract memories after the reply is sent.
+    void memory.afterTurn({ userId, project, conversationId, userText, reply, provider })
+  } catch (err) {
+    if (controller.signal.aborted) return
+    emit({ type: 'error', error: describeError(err) })
+    res.end()
   }
-  emit({ type: 'error', error: describeError(lastErr) })
-  res.end()
 })
 
 function isAuthError(err: ProviderError) {
