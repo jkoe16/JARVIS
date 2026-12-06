@@ -94,7 +94,7 @@ export default function HoloAvatar({ active = false, className = '' }: { active?
     ro.observe(canvas)
 
     const draw = (ms: number) => {
-      const t = ms / 1000
+      const t = (ms / 1000) * (reduce ? 0.4 : 1) // reduced-motion setting: slower, no flicker
       energy += ((activeRef.current ? 1 : 0) - energy) * 0.05
       ctx.clearRect(0, 0, w, h)
       ctx.globalCompositeOperation = 'lighter'
@@ -104,7 +104,7 @@ export default function HoloAvatar({ active = false, className = '' }: { active?
       const yaw = Math.sin(t * 0.32) * 0.55 + Math.sin(t * 0.11) * 0.15
       const pitch = Math.sin(t * 0.23) * 0.08 - 0.05
       const cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch)
-      const flicker = 0.9 + 0.1 * Math.sin(t * 23) * Math.sin(t * 7.3) + (Math.random() < 0.01 ? -0.3 : 0)
+      const flicker = reduce ? 1 : 0.9 + 0.1 * Math.sin(t * 23) * Math.sin(t * 7.3) + (Math.random() < 0.01 ? -0.3 : 0)
       const bright = (0.75 + 0.35 * energy) * flicker
       const scanY = ((t * 0.35) % 1.6) - 0.8 // unit coords, top -> bottom
 
@@ -218,7 +218,7 @@ export default function HoloAvatar({ active = false, className = '' }: { active?
         ctx.fill()
       }
       ctx.globalCompositeOperation = 'source-over'
-      if (!reduce) raf = requestAnimationFrame(draw)
+      raf = requestAnimationFrame(draw) // keeps drawing so a resize (which clears the canvas) never leaves it blank
     }
     raf = requestAnimationFrame(draw)
     return () => {
