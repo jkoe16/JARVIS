@@ -1,10 +1,10 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
-import Anthropic from '@anthropic-ai/sdk'
+import { ApiError, GoogleGenAI } from '@google/genai'
 
 const PORT = Number(process.env.PORT) || 3001
-const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5'
+const MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest'
 const ACCESS_TOKEN = process.env.APP_ACCESS_TOKEN || ''
 const MAX_MESSAGES = 40
 const MAX_CHARS = 8000
@@ -15,8 +15,9 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 - 모르는 것은 추측하지 말고 모른다고 말한다.
 - 너는 현재 대화만 할 수 있다. 일정 등록, 파일 수정, 외부 전송 같은 실제 작업은 실행할 수 없으므로 실행했다고 말하지 않는다.`
 
-// API key is read from the server environment only (ANTHROPIC_API_KEY); never sent to the browser.
-const client = new Anthropic()
+// API key is read from the server environment only (GEMINI_API_KEY); never sent to the browser.
+const API_KEY = process.env.GEMINI_API_KEY || ''
+const ai = new GoogleGenAI({ apiKey: API_KEY })
 
 const app = express()
 app.disable('x-powered-by')
@@ -47,7 +48,7 @@ app.use('/api', (req, res, next) => {
 })
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, model: MODEL, apiKeyConfigured: Boolean(process.env.ANTHROPIC_API_KEY) })
+  res.json({ ok: true, model: MODEL, apiKeyConfigured: Boolean(API_KEY) })
 })
 
 app.post('/api/chat', async (req, res) => {
@@ -56,8 +57,8 @@ app.post('/api/chat', async (req, res) => {
     res.status(400).json({ error: result })
     return
   }
-  if (!process.env.ANTHROPIC_API_KEY) {
-    res.status(500).json({ error: '서버에 ANTHROPIC_API_KEY가 설정되지 않았습니다.' })
+  if (!API_KEY) {
+    res.status(500).json({ error: '서버에 GEMINI_API_KEY가 설정되지 않았습니다.' })
     return
   }
 
@@ -69,27 +70,27 @@ app.post('/api/chat', async (req, res) => {
   })
   const send = (data: object) => res.write(`data: ${JSON.stringify(data)}\n\n`)
 
-  const stream = client.beta.messages.stream({
-    model: MODEL,
-    max_tokens: 16000,
-    system: SYSTEM_PROMPT,
-    messages: result,
-    output_config: { effort: 'medium' },
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-  })
+  const controller = new AbortController()
   res.on('close', () => {
-    if (!res.writableFinished) stream.abort()
+    if (!res.writableFinished) controller.abort()
   })
-  stream.on('text', (text) => send({ type: 'text', text }))
 
   try {
-    const final = await stream.finalMessage()
-    if (final.stop_reason === 'refusal') send({ type: 'error', error: '이 요청에는 답변할 수 없습니다.' })
-    else if (final.stop_reason === 'max_tokens') send({ type: 'notice', text: '답변이 길어 중간에 잘렸습니다.' })
+    const stream = await ai.models.generateContentStream({
+      model: MODEL,
+      contents: result.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      config: { systemInstruction: SYSTEM_PROMPT, abortSignal: controller.signal },
+    })
+    let finish: string | undefined
+    for await (const chunk of stream) {
+      if (chunk.text) send({ type: 'text', text: chunk.text })
+      finish = chunk.candidates?.[0]?.finishReason ?? finish
+    }
+    if (finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT') send({ type: 'error', error: '이 요청에는 답변할 수 없습니다.' })
+    else if (finish === 'MAX_TOKENS') send({ type: 'notice', text: '답변이 길어 중간에 잘렸습니다.' })
     send({ type: 'done' })
   } catch (err) {
-    if (stream.aborted) return
+    if (controller.signal.aborted) return
     console.error('[chat]', err)
     send({ type: 'error', error: describeError(err) })
   }
@@ -97,11 +98,12 @@ app.post('/api/chat', async (req, res) => {
 })
 
 function describeError(err: unknown): string {
-  if (err instanceof Anthropic.AuthenticationError) return 'API 키가 올바르지 않습니다.'
-  if (err instanceof Anthropic.RateLimitError) return '요청이 많습니다. 잠시 후 다시 시도하세요.'
-  if (err instanceof Anthropic.BadRequestError) return '요청을 처리할 수 없습니다.'
-  if (err instanceof Anthropic.APIConnectionError) return 'AI 서버에 연결할 수 없습니다.'
-  if (err instanceof Anthropic.APIError) return `AI 서버 오류가 발생했습니다 (${err.status ?? '알 수 없음'}).`
+  if (err instanceof ApiError) {
+    if (err.status === 400 || err.status === 401 || err.status === 403) return 'API 키가 올바르지 않거나 요청을 처리할 수 없습니다.'
+    if (err.status === 429) return '무료 사용량을 초과했습니다. 잠시 후 다시 시도하세요.'
+    return `AI 서버 오류가 발생했습니다 (${err.status}).`
+  }
+  if (err instanceof TypeError) return 'AI 서버에 연결할 수 없습니다.'
   return '알 수 없는 오류가 발생했습니다.'
 }
 
