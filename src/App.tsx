@@ -108,13 +108,19 @@ export default function App() {
     try {
       // Task commands go to the execution engine first; anything that isn't a task falls through to chat.
       if (looksLikeAction(content)) {
-        const run = await actionsApi.plan(content, project, ctrl.signal).then(
-          (out) => (out.kind === 'run' ? out.run : null),
-          (e) => {
-            if (ctrl.signal.aborted) throw e
-            return null // engine unavailable (e.g. Supabase not set): answer as normal chat
-          },
-        )
+        let run: ActionRun | null
+        try {
+          const out = await actionsApi.plan(content, project, ctrl.signal)
+          run = out.kind === 'run' ? out.run : null // planner says it's not a task: answer as chat
+        } catch (e) {
+          if (ctrl.signal.aborted) throw e
+          // Engine error: show it instead of silently answering as chat.
+          const msg = `작업 실행 엔진 오류: ${e instanceof Error ? e.message : '알 수 없는 오류'}`
+          setMessages((prev) => [...prev.slice(0, -1), { role: 'assistant', content: msg }])
+          setError(msg)
+          voice.replyFailed()
+          return
+        }
         if (run) {
           const text = runText(run)
           setMessages((prev) => [...prev.slice(0, -1), { role: 'assistant', content: text, action: run }])

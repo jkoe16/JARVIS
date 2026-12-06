@@ -260,7 +260,7 @@ async function generateJson(system: string, user: string): Promise<string> {
 const memory = createMemory(generateJson)
 app.use('/api', memory.router)
 // Task execution engine: allowlisted project tools only, changes need approval.
-const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson })
+const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson, describeError })
 app.use('/api', actions.router)
 
 app.post('/api/chat', async (req, res) => {

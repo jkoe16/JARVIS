@@ -35,9 +35,15 @@ export const RUN_STATUS_KO: Record<ActionRun['status'], string> = {
  */
 export function looksLikeAction(text: string): boolean {
   const t = text.replace(/\s+/g, '')
+  if (/어떻게|방법|왜|추천|조언/.test(t)) return false
   const subject = /(작업|할일|태스크|task|todo|프로젝트)/i.test(t)
   const verb = /(등록|추가|넣어|만들어|완료|끝났|끝냈|마쳤|시작|진행중|보류|바꿔|변경|상태|목록|보여|알려|조회|리스트|확인|뭐있|뭐야|남았|처리)/.test(t)
-  return subject && verb && !/어떻게|방법|왜|추천|조언/.test(t)
+  // Status changes are often said without "작업": "레벨 디자인 완료로 바꿔줘", "상태를 보류로 변경해줘".
+  const statusChange =
+    /(완료|진행중|진행|보류|할일|대기|시작|todo|done)(으로|로|처리|상태)/i.test(t) ||
+    /상태(를|좀)?(바꿔|변경|수정)/.test(t) ||
+    /(끝났|끝냈|마쳤|다했|완료했)(어|다|음|습니다|요)/.test(t)
+  return (subject && verb) || statusChange
 }
 
 export class ActionError extends Error {

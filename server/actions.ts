@@ -218,8 +218,11 @@ const BLOCKED = /(메일|이메일|문자|카톡|메시지).{0,10}(보내|전송
 export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 명령을 보고 아래 [도구]만으로 실행 계획을 JSON으로 만든다.
 출력 형식 (JSON 하나만):
 {"intent": "action" | "none" | "unsupported", "goal": "사용자가 원하는 결과 한 줄", "steps": [{"tool": "도구 이름", "args": {...}}], "message": "unsupported일 때 이유"}
+사용할 수 있는 도구는 [도구]에 적힌 4개뿐이다. 다른 도구 이름을 만들지 않는다.
 규칙:
 - 명령이 [도구]로 할 수 있는 프로젝트/작업 조회·등록·상태 변경이면 intent "action".
+- 작업 상태 변경은 지원되는 기능이다: "완료로 바꿔줘", "끝났어", "진행 중으로", "보류해줘", "상태 변경해줘" 등은 set_task_status로 계획한다 (완료=done, 진행 중/시작=doing, 보류=on_hold, 할 일=todo). 절대 unsupported로 하지 않는다.
+- "실행 엔진을 사용해서", "승인 카드를 만들어줘", "실제로 실행해줘" 같은 표현은 무시하고 실제 요청(조회/등록/상태 변경)만 계획한다. 승인 절차는 시스템이 알아서 처리한다.
 - 일반 대화, 질문, 조언 요청(예: "작업 순서를 어떻게 정할까?")이면 intent "none", steps [].
 - 도구에 없는 일(메일 발송, 파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
 - 도구 이름과 인자 이름은 [도구]에 적힌 것만 쓴다. 단계는 최대 ${MAX_STEPS}개.
@@ -349,8 +352,15 @@ function parsePlan(raw: string): { intent: string; goal: string; steps: { tool: 
   }
 }
 
-export function createActions(opts: { store: ProjectStore | null; db?: SupabaseClient | null; runs?: RunStore; generateJson: (system: string, user: string) => Promise<string> }) {
+export function createActions(opts: {
+  store: ProjectStore | null
+  db?: SupabaseClient | null
+  runs?: RunStore
+  generateJson: (system: string, user: string) => Promise<string>
+  describeError?: (err: unknown) => string
+}) {
   const { store, generateJson } = opts
+  const describe = (err: unknown) => opts.describeError?.(err) ?? (err instanceof Error ? err.message : '알 수 없는 오류')
   const runs = opts.runs ?? fallbackRunStore(opts.db ? supabaseRunStore(opts.db) : null)
 
   function report(run: Run): string {
@@ -405,7 +415,9 @@ export function createActions(opts: { store: ProjectStore | null; db?: SupabaseC
       const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: '이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경입니다. (메일 발송, 삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)' })
       return { kind: 'run', run }
     }
-    const raw = await generateJson(
+    let raw: string
+    try {
+      raw = await generateJson(
       PLANNER_PROMPT,
       [
         `[도구]\n${TOOLS.map((t) => `- ${t.spec}`).join('\n')}`,
@@ -415,7 +427,14 @@ export function createActions(opts: { store: ProjectStore | null; db?: SupabaseC
         `[명령] ${command}`,
       ].join('\n'),
     )
+    } catch (err) {
+      // Planner AI failed (both Groq and Gemini): tell the user and keep a record instead of falling back to chat.
+      const run = await runs.create(userId, { ...base, status: 'failed', steps: [], report: `계획 AI 오류로 실행하지 않았습니다: ${describe(err)}` })
+      return { kind: 'run', run }
+    }
     const p = parsePlan(raw)
+    // A plan with valid allowlisted steps is a task even if the AI labelled it otherwise.
+    if (p.intent !== 'action' && p.steps.length && p.steps.every((s) => TOOL_MAP.has(s.tool))) p.intent = 'action'
     if (p.intent === 'none' || (p.intent !== 'unsupported' && !p.steps.length)) return { kind: 'none' }
     if (p.intent === 'unsupported') {
       const run = await runs.create(userId, { ...base, intent: 'unsupported', goal: p.goal, status: 'rejected', steps: [], report: `실행할 수 없는 작업입니다. ${p.message}`.trim() })
@@ -489,6 +508,13 @@ export function createActions(opts: { store: ProjectStore | null; db?: SupabaseC
       if (!res.headersSent) res.status(500).json({ error: '작업 처리 중 오류가 발생했습니다.' })
     }
   }
+  const explain = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/permission denied/i.test(msg)) return 'Supabase 권한 오류입니다 (002/003/004 SQL의 grant 확인).'
+    if (/does not exist|PGRST205|schema cache/i.test(msg)) return 'Supabase 테이블이 없습니다 (003_projects.sql 실행 필요).'
+    if (/fetch failed|ENOTFOUND|ECONN|network/i.test(msg)) return 'Supabase에 연결할 수 없습니다.'
+    return describe(err)
+  }
   const isId = (v: unknown) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v)
 
   router.post(
@@ -496,8 +522,18 @@ export function createActions(opts: { store: ProjectStore | null; db?: SupabaseC
     handle(async (req, res, userId) => {
       const command = str(req.body?.command, 500)
       if (!command) return void res.status(400).json({ error: '명령이 없습니다.' })
-      const out = await plan(userId, command, str(req.body?.project, 60))
-      return { ...out, persistent: runs.persistent }
+      try {
+        const out = await plan(userId, command, str(req.body?.project, 60))
+        return { ...out, persistent: runs.persistent }
+      } catch (err) {
+        console.error('[actions] plan', err)
+        const report = `작업 실행 엔진 오류로 실행하지 않았습니다: ${explain(err)}`
+        const run = await runs
+          .create(userId, { command, intent: 'action', goal: '', status: 'failed', needs_approval: false, steps: [], report, executed_at: null })
+          .catch(() => null) // the database itself may be what failed
+        if (run) return { kind: 'run', run, persistent: runs.persistent }
+        return void res.status(500).json({ error: report })
+      }
     }),
   )
   router.post(
