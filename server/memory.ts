@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { analyze, relevance, searchTerms, type Query } from './semantic.js'
+import { createProjects, PROJECT_EXTRACT_RULES, supabaseProjectStore, type ProjectStore } from './projects.js'
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
@@ -115,7 +116,7 @@ export function supabaseStore(db: SupabaseClient): Store {
   }
 }
 
-const CONTEXT_CHARS = 1500
+const CONTEXT_CHARS = 1600
 // Same type and this similar = the same topic (e.g. "이름은 민수" vs "이름은 김민수").
 const DUPLICATE_SCORE = 0.65
 // Same type and this similar = the same memory; nothing new to store.
@@ -221,7 +222,12 @@ function isQuotaError(err: unknown) {
   return /read-only transaction|quota|exceed|limit reached|402|restricted/i.test(msg)
 }
 
-export function createMemory(generateJson: (system: string, user: string) => Promise<string>, injected?: Store | null) {
+export function createMemory(
+  generateJson: (system: string, user: string) => Promise<string>,
+  injected?: Store | null,
+  injectedProjects?: ProjectStore | null,
+) {
+  let projectStore: ProjectStore | null = injectedProjects ?? null
   // Accept common paste mistakes: spaces, trailing slash, or the /rest/v1 suffix.
   const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '')
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || ''
@@ -230,7 +236,9 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
   if (injected !== undefined) store = injected
   else if (url && key) {
     try {
-      store = supabaseStore(createClient(url, key.trim(), { auth: { persistSession: false, autoRefreshToken: false } }))
+      const client = createClient(url, key.trim(), { auth: { persistSession: false, autoRefreshToken: false } })
+      store = supabaseStore(client)
+      projectStore = supabaseProjectStore(client)
     } catch (err) {
       // Bad SUPABASE_URL must not crash the server; chat keeps working without memory.
       lastError = `init: ${err instanceof Error ? err.message : String(err)}`
@@ -238,6 +246,7 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
     }
   }
   let quotaExceeded = false
+  const projects = createProjects(projectStore)
 
   function recordError(where: string, err: unknown) {
     lastError = `${where}: ${err instanceof Error ? err.message : String(err)}`
@@ -259,12 +268,14 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
     if (!store) return { text: '', used: 0 }
     try {
       const q = analyze(query)
-      const [all, related, pastHits, recentConvs] = await Promise.all([
+      const [all, related, pastHits, recentConvs, projectLines] = await Promise.all([
         // No project selected = search all projects; a selected project only sees its own + global memories.
         store.listMemories(userId, project || null),
         store.searchMemories(userId, query, project, 10),
         searchPastMessages(userId, q, opts.conversationId),
         project && opts.isNewConversation ? store.listConversations(userId, project) : Promise.resolve([]),
+        // Project status (selected project, or one named in the question). Failure here must not drop memories.
+        projects.contextBlock(userId, project, query).catch((err) => (recordError('project context', err), [] as string[])),
       ])
 
       // 1) Memories scored by meaning (synonyms, concepts, keywords, DB trigram score).
@@ -312,6 +323,7 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
         return kept.length
       }
       const used =
+        add('[프로젝트 진행 상황] (추천은 제안일 뿐, 사용자 승인 전 실행 금지)', projectLines, 650) +
         add('[기억] 사용자에 대해 저장된 정보 (날짜가 최신인 것이 우선)', memLines, 1400) +
         add(`[이전 작업 맥락]${project ? ` 프로젝트: ${project}` : ''}`, workLines, 700) +
         add('[관련 과거 대화]', pastLines, 600)
@@ -366,10 +378,15 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
     try {
       const related = await store.searchMemories(t.userId, t.userText, t.project, 8)
       const relatedText = related.length ? related.map((m) => `- id=${m.id} (${m.type}) ${m.content}`).join('\n') : '(없음)'
+      const pctx = projects.enabled
+        ? await projects.extractionContext(t.userId, t.project, t.userText).catch((err) => (recordError('project prompt', err), null))
+        : null
+      // One AI call extracts both memories and project info (no extra free-quota use).
       const raw = await generateJson(
-        EXTRACT_PROMPT,
-        `[기존 관련 기억]\n${relatedText}\n\n[사용자]\n${t.userText.slice(0, 3000)}\n\n[비서]\n${t.reply.slice(0, 1500)}`,
+        pctx ? EXTRACT_PROMPT + PROJECT_EXTRACT_RULES : EXTRACT_PROMPT,
+        `[기존 관련 기억]\n${relatedText}\n\n${pctx ? pctx.text + '\n\n' : ''}[사용자]\n${t.userText.slice(0, 3000)}\n\n[비서]\n${t.reply.slice(0, 1500)}`,
       )
+      if (pctx) await projects.apply(t.userId, t.project, raw, pctx).catch((err) => recordError('project apply', err))
       const ops = parseOps(raw, new Set(related.map((m) => m.id)))
       const intent = detectIntent(t.userText)
       for (const op of ops) await applyOp(t.userId, t.project, convId, op, intent)

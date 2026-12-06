@@ -29,3 +29,6 @@ Render: 저장소 연결 후 `render.yaml` 사용, `GEMINI_API_KEY`, `GROQ_API_K
 3. 화면 오른쪽 위 **기억** 버튼에서 기억/대화 기록 관리
 
 설정하지 않으면 기억 없이 대화만 동작합니다. `APP_ACCESS_TOKEN`에 쉼표로 여러 토큰을 넣으면 토큰마다 기억이 분리됩니다.
+
+### 프로젝트 관리 (선택)
+Supabase SQL Editor에서 `supabase/migrations/003_projects.sql`을 실행하면 프로젝트·작업·결정 이력이 자동으로 기록됩니다. 실행하지 않아도 기존 기억 기능은 그대로 동작합니다.
