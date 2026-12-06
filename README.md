@@ -32,3 +32,5 @@ Render: 저장소 연결 후 `render.yaml` 사용, `GEMINI_API_KEY`, `GROQ_API_K
 
 ### 프로젝트 관리 (선택)
 Supabase SQL Editor에서 `supabase/migrations/003_projects.sql`을 실행하면 프로젝트·작업·결정 이력이 자동으로 기록됩니다. 실행하지 않아도 기존 기억 기능은 그대로 동작합니다.
+
+작업 실행 기록을 계속 보관하려면 `supabase/migrations/004_actions.sql`도 실행하세요. 실행하지 않아도 작업 실행은 되지만 기록은 서버가 재시작되면 사라집니다. 실행 가능한 도구는 프로젝트·작업 조회, 작업 등록, 작업 상태 변경뿐이며, 변경 작업은 화면에서 `실행`을 눌러야 반영됩니다.

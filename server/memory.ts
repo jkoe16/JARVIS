@@ -233,11 +233,13 @@ export function createMemory(
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || ''
   let lastError = ''
   let store: Store | null = null
+  let db: SupabaseClient | null = null
   if (injected !== undefined) store = injected
   else if (url && key) {
     try {
       const client = createClient(url, key.trim(), { auth: { persistSession: false, autoRefreshToken: false } })
       store = supabaseStore(client)
+      db = client
       projectStore = supabaseProjectStore(client)
     } catch (err) {
       // Bad SUPABASE_URL must not crash the server; chat keeps working without memory.
@@ -535,5 +537,5 @@ export function createMemory(
     }),
   )
 
-  return { enabled: Boolean(store), contextFor, afterTurn, router }
+  return { enabled: Boolean(store), contextFor, afterTurn, router, projectStore, db }
 }

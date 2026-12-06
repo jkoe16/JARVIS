@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Message } from './lib/chat'
+import { RUN_STATUS_KO, actionsApi, type ActionRun } from './lib/actions'
 import { MEMORY_TYPES, memoryApi, type Conversation, type Memory, type MemoryType, type MessageHit } from './lib/memory'
 
 type Props = {
@@ -15,7 +16,8 @@ const input =
 const chip = 'shrink-0 whitespace-nowrap rounded-md border border-cyan-400/20 px-2 py-1 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10'
 
 export default function MemoryPanel({ open, onClose, project, onProjectChange, onOpenConversation }: Props) {
-  const [tab, setTab] = useState<'memories' | 'history'>('memories')
+  const [tab, setTab] = useState<'memories' | 'history' | 'actions'>('memories')
+  const [runs, setRuns] = useState<ActionRun[]>([])
   const [memories, setMemories] = useState<Memory[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [hits, setHits] = useState<MessageHit[] | null>(null)
@@ -38,6 +40,12 @@ export default function MemoryPanel({ open, onClose, project, onProjectChange, o
   const load = useCallback(
     () =>
       run(async () => {
+        if (tab === 'actions') {
+          const r = await actionsApi.list()
+          setRuns(r.runs)
+          setNotice(r.persistent ? null : '실행 기록이 서버 메모리에만 있어 재시작하면 사라집니다. Supabase에서 004_actions.sql을 실행하면 계속 보관됩니다.')
+          return
+        }
         const status = await memoryApi.status()
         setNotice(status.quotaExceeded ? 'Supabase 무료 사용량을 초과했습니다. 새 기억이 저장되지 않을 수 있습니다.' : null)
         if (!status.configured) throw new Error(status.lastError || 'Supabase가 아직 연결되지 않았습니다. Render 환경변수를 설정하세요.')
@@ -83,7 +91,7 @@ export default function MemoryPanel({ open, onClose, project, onProjectChange, o
             <button className={chip}>적용</button>
           </form>
           <div className="flex gap-1 rounded-lg bg-navy-900 p-1 text-sm">
-            {(['memories', 'history'] as const).map((t) => (
+            {(['memories', 'history', 'actions'] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => {
@@ -93,12 +101,12 @@ export default function MemoryPanel({ open, onClose, project, onProjectChange, o
                 }}
                 className={`flex-1 rounded-md py-1.5 transition ${tab === t ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-slate-200'}`}
               >
-                {t === 'memories' ? '기억' : '대화 기록'}
+                {t === 'memories' ? '기억' : t === 'history' ? '대화 기록' : '실행 기록'}
               </button>
             ))}
           </div>
           <form
-            className="flex gap-2"
+            className={`flex gap-2 ${tab === 'actions' ? 'hidden' : ''}`}
             onSubmit={(e) => {
               e.preventDefault()
               void load()
@@ -197,6 +205,22 @@ export default function MemoryPanel({ open, onClose, project, onProjectChange, o
                   )}
                 </div>
               ))}
+            </>
+          )}
+
+          {tab === 'actions' && (
+            <>
+              {runs.map((r) => (
+                <div key={r.id} className="rounded-xl border border-cyan-400/10 bg-navy-900/60 p-3" data-run-status={r.status}>
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <span className="rounded bg-cyan-500/10 px-1.5 py-px text-cyan-200">{RUN_STATUS_KO[r.status]}</span>
+                    {new Date(r.created_at).toLocaleString()}
+                  </div>
+                  <p className="mt-1 text-sm text-slate-200">{r.command}</p>
+                  {r.report && <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-xs text-slate-400">{r.report}</p>}
+                </div>
+              ))}
+              {runs.length === 0 && !error && <p className="py-6 text-center text-sm text-slate-500">실행 기록이 없습니다.</p>}
             </>
           )}
 

@@ -1,0 +1,527 @@
+import { Router, type Request, type Response } from 'express'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { findProject, mentionedProject, type Project, type ProjectStore, type Task, type TaskStatus } from './projects.js'
+
+/**
+ * Task execution engine 1.0.
+ * command -> AI plan (intent, goal, steps) -> validation against the tool allowlist -> approval (for changes)
+ * -> execution -> verification by re-reading the data -> report + history.
+ * Only tools in TOOLS can run. No code execution, no files, no outside sending.
+ */
+
+export type Risk = 'read' | 'write' | 'dangerous'
+type Args = Record<string, unknown>
+type Ctx = { userId: string; store: ProjectStore }
+type Checked = { ok: true; args: Args; description: string; note?: string } | { ok: false; error: string }
+type Outcome = { summary: string; changed: boolean; data?: unknown }
+
+export type Tool = {
+  name: string
+  label: string
+  risk: Risk
+  /** Shown to the planner AI. */
+  spec: string
+  /** Resolves names to ids and checks everything before anything runs. */
+  check(ctx: Ctx, args: Args): Promise<Checked>
+  run(ctx: Ctx, args: Args): Promise<Outcome>
+  /** Re-reads the data to confirm the change really happened. */
+  verify?(ctx: Ctx, args: Args): Promise<boolean>
+}
+
+export type StepResult = { status: 'pending' | 'succeeded' | 'failed' | 'skipped'; summary?: string; verified?: boolean }
+export type Step = { tool: string; label: string; risk: Risk; args: Args; description: string; note?: string; result?: StepResult }
+export type RunStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | 'rejected'
+export type Run = {
+  id: string
+  command: string
+  intent: string
+  goal: string
+  status: RunStatus
+  needs_approval: boolean
+  steps: Step[]
+  report: string
+  created_at: string
+  executed_at?: string | null
+}
+
+const PENDING_TTL_MS = 10 * 60 * 1000 // an unapproved plan expires (the data may have changed)
+const MAX_STEPS = 5
+const TASK_STATUS_KO: Record<TaskStatus, string> = { todo: '할 일', doing: '진행 중', done: '완료', on_hold: '보류' }
+const PROJECT_STATUS_KO: Record<string, string> = { active: '진행 중', on_hold: '보류', done: '완료' }
+const STATUS_ALIASES: Record<string, TaskStatus> = {
+  todo: 'todo', '할일': 'todo', '대기': 'todo', '예정': 'todo',
+  doing: 'doing', '진행': 'doing', '진행중': 'doing', '시작': 'doing',
+  done: 'done', '완료': 'done', '끝': 'done', '끝남': 'done', '완료됨': 'done',
+  on_hold: 'on_hold', '보류': 'on_hold', '중단': 'on_hold', '홀드': 'on_hold',
+}
+const norm = (s: string) => s.toLowerCase().replace(/[^0-9a-z가-힣]/g, '')
+const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+const taskStatus = (v: unknown): TaskStatus | null => STATUS_ALIASES[norm(String(v ?? ''))] ?? null
+
+function bigramSim(a: string, b: string) {
+  const g = (s: string) => new Set(Array.from({ length: Math.max(0, s.length - 1) }, (_, i) => s.slice(i, i + 2)))
+  const x = g(norm(a))
+  const y = g(norm(b))
+  if (!x.size || !y.size) return norm(a) === norm(b) ? 1 : 0
+  let n = 0
+  for (const v of x) if (y.has(v)) n++
+  return (2 * n) / (x.size + y.size)
+}
+
+async function resolveProject(ctx: Ctx, name: unknown): Promise<{ project: Project } | { error: string }> {
+  const projects = await ctx.store.listProjects(ctx.userId)
+  const n = str(name, 60)
+  const project = n ? (findProject(projects, n) ?? mentionedProject(projects, n)) : undefined
+  if (project) return { project }
+  const known = projects.slice(0, 8).map((p) => p.name).join(', ')
+  return { error: n ? `'${n}' 프로젝트를 찾을 수 없습니다.${known ? ` 있는 프로젝트: ${known}` : ' 등록된 프로젝트가 없습니다.'}` : '어느 프로젝트인지 알려 주세요.' }
+}
+
+/** Finds one task by id or title (exact, contained, then similar). Ambiguous matches are an error, never a guess. */
+export function matchTask(tasks: Task[], ref: string): { task: Task } | { error: string } {
+  const r = norm(ref)
+  if (!r) return { error: '어떤 작업인지 알려 주세요.' }
+  const byId = tasks.find((t) => t.id === ref)
+  if (byId) return { task: byId }
+  const exact = tasks.filter((t) => norm(t.title) === r)
+  if (exact.length === 1) return { task: exact[0] }
+  const contains = tasks.filter((t) => norm(t.title).includes(r) || (r.length >= 4 && r.includes(norm(t.title))))
+  const pool = contains.length ? contains : tasks.filter((t) => bigramSim(t.title, ref) >= 0.6)
+  if (pool.length === 1) return { task: pool[0] }
+  if (pool.length > 1) return { error: `'${ref}'에 해당하는 작업이 여러 개입니다: ${pool.slice(0, 5).map((t) => t.title).join(', ')}. 정확한 이름으로 말해 주세요.` }
+  return { error: `'${ref}' 작업을 찾을 수 없습니다.` }
+}
+
+const sameTitle = (a: string, b: string) => norm(a) === norm(b) || bigramSim(a, b) >= 0.85
+
+/** The allowlist. Anything not here can't run. */
+export const TOOLS: Tool[] = [
+  {
+    name: 'list_projects',
+    label: '프로젝트 목록 조회',
+    risk: 'read',
+    spec: 'list_projects {} — 사용자의 프로젝트 목록과 상태, 남은 작업 수',
+    async check() {
+      return { ok: true, args: {}, description: '프로젝트 목록과 상태 조회' }
+    },
+    async run(ctx) {
+      const projects = (await ctx.store.listProjects(ctx.userId)).slice(0, 20)
+      if (!projects.length) return { summary: '등록된 프로젝트가 없습니다.', changed: false, data: [] }
+      const rows = await Promise.all(
+        projects.map(async (p) => {
+          const tasks = await ctx.store.listTasks(ctx.userId, p.id)
+          return { name: p.name, status: p.status, open: tasks.filter((t) => t.status !== 'done').length, last_work: p.last_work }
+        }),
+      )
+      return {
+        summary: rows.map((r) => `· ${r.name} (${PROJECT_STATUS_KO[r.status] ?? r.status}) 남은 작업 ${r.open}개${r.last_work ? ` · 최근: ${r.last_work}` : ''}`).join('\n'),
+        changed: false,
+        data: rows,
+      }
+    },
+  },
+  {
+    name: 'list_tasks',
+    label: '작업 목록 조회',
+    risk: 'read',
+    spec: 'list_tasks {"project": "프로젝트 이름", "status": "todo|doing|done|on_hold (선택)"} — 프로젝트의 작업 목록',
+    async check(ctx, args) {
+      const r = await resolveProject(ctx, args.project)
+      if ('error' in r) return { ok: false, error: r.error }
+      const status = args.status ? taskStatus(args.status) : null
+      if (args.status && !status) return { ok: false, error: `알 수 없는 상태입니다: ${String(args.status)}` }
+      return { ok: true, args: { projectId: r.project.id, project: r.project.name, status }, description: `'${r.project.name}' 작업 목록 조회${status ? ` (${TASK_STATUS_KO[status]})` : ''}` }
+    },
+    async run(ctx, args) {
+      const tasks = (await ctx.store.listTasks(ctx.userId, String(args.projectId))).filter((t) => !args.status || t.status === args.status)
+      if (!tasks.length) return { summary: `'${args.project}'에 ${args.status ? `${TASK_STATUS_KO[args.status as TaskStatus]} ` : ''}작업이 없습니다.`, changed: false, data: [] }
+      return { summary: tasks.map((t) => `· [${TASK_STATUS_KO[t.status]}] ${t.title}`).join('\n'), changed: false, data: tasks.map((t) => ({ title: t.title, status: t.status })) }
+    },
+  },
+  {
+    name: 'add_task',
+    label: '새 작업 등록',
+    risk: 'write',
+    spec: 'add_task {"project": "프로젝트 이름", "title": "작업 내용", "status": "todo|doing (선택, 기본 todo)"} — 작업 등록',
+    async check(ctx, args) {
+      const r = await resolveProject(ctx, args.project)
+      if ('error' in r) return { ok: false, error: r.error }
+      const title = str(args.title, 200)
+      if (!title) return { ok: false, error: '등록할 작업 내용이 없습니다.' }
+      const status = args.status ? taskStatus(args.status) : 'todo'
+      if (!status) return { ok: false, error: `알 수 없는 상태입니다: ${String(args.status)}` }
+      const dup = (await ctx.store.listTasks(ctx.userId, r.project.id)).find((t) => sameTitle(t.title, title))
+      return {
+        ok: true,
+        args: { projectId: r.project.id, project: r.project.name, title, status },
+        description: `'${r.project.name}'에 작업 등록: ${title}${status !== 'todo' ? ` (${TASK_STATUS_KO[status]})` : ''}`,
+        ...(dup ? { note: `이미 '${dup.title}' 작업이 있어 건너뜁니다.` } : {}),
+      }
+    },
+    async run(ctx, args) {
+      const projectId = String(args.projectId)
+      const title = String(args.title)
+      const dup = (await ctx.store.listTasks(ctx.userId, projectId)).find((t) => sameTitle(t.title, title))
+      if (dup) return { summary: `이미 등록된 작업입니다: ${dup.title} (중복 등록 안 함)`, changed: false }
+      try {
+        await ctx.store.addTask(ctx.userId, projectId, title, args.status as TaskStatus)
+      } catch (err) {
+        if ((err as { code?: string }).code === '23505') return { summary: `이미 등록된 작업입니다: ${title} (중복 등록 안 함)`, changed: false }
+        throw err
+      }
+      await ctx.store.updateProject(ctx.userId, projectId, { touch: true })
+      return { summary: `'${args.project}'에 '${title}' 작업을 등록했습니다.`, changed: true }
+    },
+    async verify(ctx, args) {
+      return (await ctx.store.listTasks(ctx.userId, String(args.projectId))).some((t) => sameTitle(t.title, String(args.title)))
+    },
+  },
+  {
+    name: 'set_task_status',
+    label: '작업 상태 변경',
+    risk: 'write',
+    spec: 'set_task_status {"project": "프로젝트 이름", "task": "기존 작업 이름", "status": "todo|doing|done|on_hold"} — 기존 작업의 상태 변경',
+    async check(ctx, args) {
+      const r = await resolveProject(ctx, args.project)
+      if ('error' in r) return { ok: false, error: r.error }
+      const status = taskStatus(args.status)
+      if (!status) return { ok: false, error: `바꿀 상태를 알 수 없습니다: ${String(args.status ?? '')}` }
+      const m = matchTask(await ctx.store.listTasks(ctx.userId, r.project.id), str(args.task, 200))
+      if ('error' in m) return { ok: false, error: m.error }
+      return {
+        ok: true,
+        args: { projectId: r.project.id, project: r.project.name, taskId: m.task.id, task: m.task.title, status },
+        description: `'${r.project.name}'의 '${m.task.title}' 상태 변경: ${TASK_STATUS_KO[m.task.status]} → ${TASK_STATUS_KO[status]}`,
+        ...(m.task.status === status ? { note: '이미 같은 상태라 바뀌는 것이 없습니다.' } : {}),
+      }
+    },
+    async run(ctx, args) {
+      const task = (await ctx.store.listTasks(ctx.userId, String(args.projectId))).find((t) => t.id === args.taskId)
+      if (!task) throw new Error('작업이 더 이상 존재하지 않습니다.')
+      const status = args.status as TaskStatus
+      if (task.status === status) return { summary: `'${task.title}'는 이미 ${TASK_STATUS_KO[status]} 상태입니다.`, changed: false }
+      await ctx.store.setTaskStatus(ctx.userId, task.id, status)
+      await ctx.store.updateProject(ctx.userId, String(args.projectId), { touch: true })
+      return { summary: `'${task.title}' 상태를 ${TASK_STATUS_KO[status]}(으)로 바꿨습니다.`, changed: true }
+    },
+    async verify(ctx, args) {
+      const task = (await ctx.store.listTasks(ctx.userId, String(args.projectId))).find((t) => t.id === args.taskId)
+      return task?.status === args.status
+    },
+  },
+]
+const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]))
+
+/** Things JARVIS must not do (or not without a dedicated, approved tool). Requests for them are refused. */
+const BLOCKED = /(메일|이메일|문자|카톡|메시지).{0,10}(보내|전송|발송)|삭제|지워|포맷|송금|결제|이체|업로드|외부.{0,4}(전송|공유)|(코드|명령어|스크립트|프로그램).{0,6}(실행|돌려)|파일.{0,6}(열|만들|수정|옮기|복사)|컴퓨터.{0,6}(꺼|종료|재시작|제어)/
+
+export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 명령을 보고 아래 [도구]만으로 실행 계획을 JSON으로 만든다.
+출력 형식 (JSON 하나만):
+{"intent": "action" | "none" | "unsupported", "goal": "사용자가 원하는 결과 한 줄", "steps": [{"tool": "도구 이름", "args": {...}}], "message": "unsupported일 때 이유"}
+규칙:
+- 명령이 [도구]로 할 수 있는 프로젝트/작업 조회·등록·상태 변경이면 intent "action".
+- 일반 대화, 질문, 조언 요청(예: "작업 순서를 어떻게 정할까?")이면 intent "none", steps [].
+- 도구에 없는 일(메일 발송, 파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
+- 도구 이름과 인자 이름은 [도구]에 적힌 것만 쓴다. 단계는 최대 ${MAX_STEPS}개.
+- 프로젝트 이름은 [프로젝트]에 있는 이름을 그대로 쓴다. 명령에 프로젝트가 없으면 [현재 프로젝트]를 쓴다.
+- 상태 변경의 task는 [작업]에 있는 작업 이름을 그대로 쓴다. 없는 작업을 지어내지 않는다.
+- 사용자가 말하지 않은 작업을 추가하지 않는다.`
+
+export interface RunStore {
+  persistent: boolean
+  create(userId: string, run: Omit<Run, 'id' | 'created_at'>): Promise<Run>
+  get(userId: string, id: string): Promise<Run | null>
+  /** Atomically moves a run from one status to another; null if it wasn't in `from` (duplicate/late request). */
+  transition(userId: string, id: string, from: RunStatus, to: RunStatus): Promise<Run | null>
+  save(userId: string, run: Run): Promise<void>
+  list(userId: string, limit: number): Promise<Run[]>
+}
+
+export function memoryRunStore(): RunStore {
+  const runs = new Map<string, Run & { user_id: string }>()
+  return {
+    persistent: false,
+    async create(userId, run) {
+      const r = { ...run, id: crypto.randomUUID(), created_at: new Date().toISOString(), user_id: userId }
+      runs.set(r.id, r)
+      if (runs.size > 500) runs.delete(runs.keys().next().value!)
+      return structuredClone(r)
+    },
+    async get(userId, id) {
+      const r = runs.get(id)
+      return r && r.user_id === userId ? structuredClone(r) : null
+    },
+    async transition(userId, id, from, to) {
+      const r = runs.get(id)
+      if (!r || r.user_id !== userId || r.status !== from) return null
+      r.status = to
+      return structuredClone(r)
+    },
+    async save(userId, run) {
+      const r = runs.get(run.id)
+      if (r && r.user_id === userId) runs.set(run.id, { ...run, user_id: userId })
+    },
+    async list(userId, limit) {
+      return [...runs.values()].filter((r) => r.user_id === userId).reverse().slice(0, limit).map((r) => structuredClone(r))
+    },
+  }
+}
+
+const COLS = 'id, command, intent, goal, status, needs_approval, steps, report, created_at, executed_at'
+type DbResult<T> = { data: T; error: { message: string; code?: string } | null }
+function check<T>(r: DbResult<T>): T {
+  if (r.error) throw Object.assign(new Error(r.error.message), { code: r.error.code })
+  return r.data
+}
+export function supabaseRunStore(db: SupabaseClient): RunStore {
+  return {
+    persistent: true,
+    async create(userId, run) {
+      return check(await db.from('action_runs').insert({ ...run, user_id: userId }).select(COLS).single()) as Run
+    },
+    async get(userId, id) {
+      return (check(await db.from('action_runs').select(COLS).eq('id', id).eq('user_id', userId).maybeSingle()) as Run | null) ?? null
+    },
+    async transition(userId, id, from, to) {
+      const rows = check(await db.from('action_runs').update({ status: to }).eq('id', id).eq('user_id', userId).eq('status', from).select(COLS)) as Run[]
+      return rows?.[0] ?? null
+    },
+    async save(userId, run) {
+      const { id, status, steps, report, executed_at } = run
+      check(await db.from('action_runs').update({ status, steps, report, executed_at }).eq('id', id).eq('user_id', userId))
+    },
+    async list(userId, limit) {
+      return (check(await db.from('action_runs').select(COLS).eq('user_id', userId).order('created_at', { ascending: false }).limit(limit)) ?? []) as Run[]
+    },
+  }
+}
+
+/** Uses the DB table when it exists (004_actions.sql); otherwise keeps history in server memory. */
+function fallbackRunStore(primary: RunStore | null): RunStore & { usingFallback(): boolean } {
+  const mem = memoryRunStore()
+  let useMem = !primary
+  const missing = (err: unknown) => {
+    const e = err as { code?: string; message?: string }
+    return e.code === '42P01' || e.code === 'PGRST205' || /action_runs/.test(e.message ?? '')
+  }
+  const call =
+    <K extends keyof RunStore>(k: K) =>
+    async (...a: unknown[]) => {
+      if (!useMem) {
+        try {
+          return await (primary![k] as (...x: unknown[]) => Promise<unknown>)(...a)
+        } catch (err) {
+          if (!missing(err)) throw err
+          console.error('[actions] action_runs table missing: run 004_actions.sql. Using in-memory history.')
+          useMem = true
+        }
+      }
+      return (mem[k] as (...x: unknown[]) => Promise<unknown>)(...a)
+    }
+  return {
+    get persistent() {
+      return !useMem
+    },
+    create: call('create') as RunStore['create'],
+    get: call('get') as RunStore['get'],
+    transition: call('transition') as RunStore['transition'],
+    save: call('save') as RunStore['save'],
+    list: call('list') as RunStore['list'],
+    usingFallback: () => useMem,
+  }
+}
+
+function parsePlan(raw: string): { intent: string; goal: string; steps: { tool: string; args: Args }[]; message: string } {
+  let data: Record<string, unknown> = {}
+  try {
+    data = JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] ?? '{}')
+  } catch {
+    /* treated as no plan */
+  }
+  const steps = Array.isArray(data.steps) ? data.steps : []
+  return {
+    intent: str(data.intent, 20),
+    goal: str(data.goal, 200),
+    message: str(data.message, 300),
+    steps: steps
+      .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === 'object')
+      .map((s) => ({ tool: str(s.tool, 40), args: s.args && typeof s.args === 'object' ? (s.args as Args) : {} })),
+  }
+}
+
+export function createActions(opts: { store: ProjectStore | null; db?: SupabaseClient | null; runs?: RunStore; generateJson: (system: string, user: string) => Promise<string> }) {
+  const { store, generateJson } = opts
+  const runs = opts.runs ?? fallbackRunStore(opts.db ? supabaseRunStore(opts.db) : null)
+
+  function report(run: Run): string {
+    if (run.status === 'rejected') return run.report
+    const lines = run.steps.map((s) => {
+      const r = s.result
+      const mark = r?.status === 'succeeded' ? '✓' : r?.status === 'failed' ? '✗' : r?.status === 'skipped' ? '–' : '·'
+      return `${mark} ${s.label}: ${r?.summary ?? s.description}${r?.status === 'succeeded' && s.risk !== 'read' ? (r.verified ? ' (저장 확인됨)' : ' (확인 실패)') : ''}`
+    })
+    const head = run.status === 'succeeded' ? '작업을 완료했습니다.' : run.status === 'failed' ? '작업이 일부 또는 전부 실패했습니다.' : ''
+    return [head, ...lines].filter(Boolean).join('\n')
+  }
+
+  async function execute(userId: string, run: Run): Promise<Run> {
+    const ctx = { userId, store: store! }
+    let failed = false
+    for (const step of run.steps) {
+      if (failed) {
+        step.result = { status: 'skipped', summary: '앞 단계 실패로 실행하지 않음' }
+        continue
+      }
+      const tool = TOOL_MAP.get(step.tool)
+      try {
+        if (!tool) throw new Error('허용되지 않은 도구입니다.')
+        // Re-check right before running: the data may have changed since the plan was made.
+        const checked = await tool.check(ctx, step.args)
+        if (!checked.ok) throw new Error(checked.error)
+        const out = await tool.run(ctx, checked.args)
+        const verified = tool.verify ? await tool.verify(ctx, checked.args) : true
+        step.result = { status: verified ? 'succeeded' : 'failed', summary: verified ? out.summary : `${out.summary} 하지만 저장 확인에 실패했습니다.`, verified }
+        if (!verified) failed = true
+      } catch (err) {
+        step.result = { status: 'failed', summary: err instanceof Error ? err.message : '실행 중 오류가 발생했습니다.' }
+        failed = true
+      }
+    }
+    run.status = failed ? 'failed' : 'succeeded'
+    run.executed_at = new Date().toISOString()
+    run.report = report(run)
+    await runs.save(userId, run)
+    return run
+  }
+
+  /** Plans a command. Read-only plans run right away; plans that change data wait for approval. */
+  async function plan(userId: string, command: string, selected: string): Promise<{ kind: 'none' } | { kind: 'run'; run: Run }> {
+    const ctx = { userId, store: store! }
+    const projects = await store!.listProjects(userId)
+    const current = selected ? findProject(projects, selected) : mentionedProject(projects, command)
+    const tasks = current ? await store!.listTasks(userId, current.id) : []
+    const base = { command, intent: 'action', goal: '', needs_approval: false, report: '', executed_at: null }
+    if (BLOCKED.test(command)) {
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: '이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경입니다. (메일 발송, 삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)' })
+      return { kind: 'run', run }
+    }
+    const raw = await generateJson(
+      PLANNER_PROMPT,
+      [
+        `[도구]\n${TOOLS.map((t) => `- ${t.spec}`).join('\n')}`,
+        `[프로젝트] ${projects.map((p) => `${p.name}(${PROJECT_STATUS_KO[p.status] ?? p.status})`).join(', ') || '(없음)'}`,
+        `[현재 프로젝트] ${current?.name ?? '(없음)'}`,
+        `[작업] ${tasks.map((t) => `${t.title}(${TASK_STATUS_KO[t.status]})`).join(' / ') || '(없음)'}`,
+        `[명령] ${command}`,
+      ].join('\n'),
+    )
+    const p = parsePlan(raw)
+    if (p.intent === 'none' || (p.intent !== 'unsupported' && !p.steps.length)) return { kind: 'none' }
+    if (p.intent === 'unsupported') {
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', goal: p.goal, status: 'rejected', steps: [], report: `실행할 수 없는 작업입니다. ${p.message}`.trim() })
+      return { kind: 'run', run }
+    }
+    const steps: Step[] = []
+    const errors: string[] = []
+    for (const s of p.steps.slice(0, MAX_STEPS)) {
+      const tool = TOOL_MAP.get(s.tool)
+      if (!tool) {
+        errors.push(`허용되지 않은 도구: ${s.tool || '(없음)'}`)
+        continue
+      }
+      // A plan without a project uses the selected/mentioned one.
+      const args = { ...s.args, ...(tool.name !== 'list_projects' && !str(s.args.project, 60) && current ? { project: current.name } : {}) }
+      const c = await tool.check(ctx, args)
+      if (!c.ok) errors.push(`${tool.label}: ${c.error}`)
+      else steps.push({ tool: tool.name, label: tool.label, risk: tool.risk, args: c.args, description: c.description, ...(c.note ? { note: c.note } : {}), result: { status: 'pending' } })
+    }
+    // Same step twice in one plan runs once.
+    const unique = steps.filter((s, i) => steps.findIndex((x) => x.tool === s.tool && JSON.stringify(x.args) === JSON.stringify(s.args)) === i)
+    if (errors.length) {
+      const run = await runs.create(userId, { ...base, goal: p.goal, status: 'rejected', steps: unique, report: `실행하지 않았습니다.\n${errors.map((e) => `✗ ${e}`).join('\n')}` })
+      return { kind: 'run', run }
+    }
+    const needsApproval = unique.some((s) => s.risk !== 'read')
+    const run = await runs.create(userId, { ...base, goal: p.goal, status: needsApproval ? 'pending' : 'running', needs_approval: needsApproval, steps: unique })
+    if (needsApproval) {
+      run.report = '아래 작업을 실행할까요? 실행을 누르기 전에는 아무것도 바뀌지 않습니다.'
+      await runs.save(userId, run)
+      return { kind: 'run', run }
+    }
+    return { kind: 'run', run: await execute(userId, run) }
+  }
+
+  async function approve(userId: string, id: string): Promise<{ run?: Run; error?: string; status: number }> {
+    const existing = await runs.get(userId, id)
+    if (!existing) return { status: 404, error: '실행 계획을 찾을 수 없습니다.' }
+    if (existing.status === 'pending' && Date.now() - Date.parse(existing.created_at) > PENDING_TTL_MS) {
+      const expired = await runs.transition(userId, id, 'pending', 'expired')
+      if (expired) {
+        expired.report = '승인 시간이 지나 실행하지 않았습니다. 다시 요청해 주세요.'
+        await runs.save(userId, expired)
+      }
+      return { status: 409, error: '승인 시간(10분)이 지나 실행하지 않았습니다. 다시 요청해 주세요.' }
+    }
+    const claimed = await runs.transition(userId, id, 'pending', 'running') // only one request can win
+    if (!claimed) return { status: 409, error: '이미 실행했거나 취소된 작업입니다. (중복 실행 방지)', run: existing }
+    return { status: 200, run: await execute(userId, claimed) }
+  }
+
+  async function cancel(userId: string, id: string) {
+    const run = await runs.transition(userId, id, 'pending', 'cancelled')
+    if (!run) return null
+    run.report = '취소했습니다. 아무것도 바뀌지 않았습니다.'
+    await runs.save(userId, run)
+    return run
+  }
+
+  const router = Router()
+  const handle = (fn: (req: Request, res: Response, userId: string) => Promise<unknown>) => async (req: Request, res: Response) => {
+    if (!store) {
+      res.status(503).json({ error: '작업 실행에는 Supabase 설정이 필요합니다 (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).' })
+      return
+    }
+    try {
+      const body = await fn(req, res, res.locals.userId)
+      if (!res.headersSent) res.json(body)
+    } catch (err) {
+      console.error('[actions]', err)
+      if (!res.headersSent) res.status(500).json({ error: '작업 처리 중 오류가 발생했습니다.' })
+    }
+  }
+  const isId = (v: unknown) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v)
+
+  router.post(
+    '/actions/plan',
+    handle(async (req, res, userId) => {
+      const command = str(req.body?.command, 500)
+      if (!command) return void res.status(400).json({ error: '명령이 없습니다.' })
+      const out = await plan(userId, command, str(req.body?.project, 60))
+      return { ...out, persistent: runs.persistent }
+    }),
+  )
+  router.post(
+    '/actions/:id/approve',
+    handle(async (req, res, userId) => {
+      if (!isId(req.params.id)) return void res.status(400).json({ error: '잘못된 요청입니다.' })
+      const out = await approve(userId, String(req.params.id))
+      if (out.error) return void res.status(out.status).json({ error: out.error, run: out.run })
+      return { run: out.run }
+    }),
+  )
+  router.post(
+    '/actions/:id/cancel',
+    handle(async (req, res, userId) => {
+      if (!isId(req.params.id)) return void res.status(400).json({ error: '잘못된 요청입니다.' })
+      const run = await cancel(userId, String(req.params.id))
+      if (!run) return void res.status(409).json({ error: '이미 실행했거나 취소된 작업입니다.' })
+      return { run }
+    }),
+  )
+  router.get(
+    '/actions',
+    handle(async (_req, _res, userId) => ({ runs: await runs.list(userId, 30), persistent: runs.persistent })),
+  )
+
+  return { enabled: Boolean(store), plan, approve, cancel, router, runs }
+}

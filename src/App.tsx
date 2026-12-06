@@ -3,6 +3,10 @@ import { ChatError, setToken, streamChat, type Message } from './lib/chat'
 import MemoryPanel from './MemoryPanel'
 import { useVoice } from './lib/voice'
 import HoloAvatar from './HoloAvatar'
+import ActionCard from './ActionCard'
+import { ActionError, actionsApi, looksLikeAction, runText, type ActionRun } from './lib/actions'
+
+type ChatItem = Message & { action?: ActionRun }
 
 const PROJECT_KEY = 'jarvis.project'
 const AVATAR_KEY = 'jarvis.avatar'
@@ -59,7 +63,7 @@ function PhaseIcon({ phase }: { phase: string }) {
 }
 
 export default function App() {
-  const [messages, setMessages] = useState<Message[]>([])
+  const [messages, setMessages] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -94,7 +98,7 @@ export default function App() {
     voice.stopSpeaking() // a new question interrupts the previous spoken answer
     voice.stopListening() // no second voice input while this one is being answered
     let full = ''
-    const history: Message[] = [...messages, { role: 'user', content }]
+    const history: ChatItem[] = [...messages, { role: 'user', content }]
     setMessages([...history, { role: 'assistant', content: '' }])
     setInput('')
     setError(null)
@@ -102,8 +106,24 @@ export default function App() {
     const ctrl = new AbortController()
     abortRef.current = ctrl
     try {
+      // Task commands go to the execution engine first; anything that isn't a task falls through to chat.
+      if (looksLikeAction(content)) {
+        const run = await actionsApi.plan(content, project, ctrl.signal).then(
+          (out) => (out.kind === 'run' ? out.run : null),
+          (e) => {
+            if (ctrl.signal.aborted) throw e
+            return null // engine unavailable (e.g. Supabase not set): answer as normal chat
+          },
+        )
+        if (run) {
+          const text = runText(run)
+          setMessages((prev) => [...prev.slice(0, -1), { role: 'assistant', content: text, action: run }])
+          voice.onReply(text)
+          return
+        }
+      }
       const notice = await streamChat(
-        history,
+        history.map(({ role, content }) => ({ role, content })),
         (chunk) => {
           full += chunk
           setMessages((prev) => {
@@ -134,6 +154,21 @@ export default function App() {
   }
 
   sendRef.current = send
+
+  /** Approve or cancel a planned task run (the server runs it at most once). */
+  async function decide(id: string, kind: 'approve' | 'cancel') {
+    let run: ActionRun | undefined
+    try {
+      run = (await actionsApi[kind](id)).run
+    } catch (e) {
+      run = e instanceof ActionError ? e.run : undefined
+      setError(e instanceof Error ? e.message : '작업 처리 중 오류가 발생했습니다.')
+    }
+    if (!run) return
+    const done = run
+    setMessages((prev) => prev.map((m) => (m.action?.id === id ? { ...m, content: runText(done), action: done } : m)))
+    if (kind === 'approve') voice.onReply(runText(done))
+  }
 
   function stop() {
     abortRef.current?.abort()
@@ -304,7 +339,9 @@ export default function App() {
                     <Orb size="sm" active={loading && i === messages.length - 1} />
                   </div>
                   <div className="min-w-0 max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-tl-md border border-cyan-400/15 bg-navy-900/70 px-4 py-2.5 text-[15px] leading-relaxed text-slate-200 backdrop-blur">
-                    {m.content || (
+                    {m.action ? (
+                      <ActionCard run={m.action} onApprove={() => decide(m.action!.id, 'approve')} onCancel={() => decide(m.action!.id, 'cancel')} />
+                    ) : m.content || (
                       <span className="inline-flex gap-1 py-1" aria-label="응답 대기 중">
                         <span className="h-2 w-2 animate-bounce rounded-full bg-cyan-300 [animation-delay:-0.3s]" />
                         <span className="h-2 w-2 animate-bounce rounded-full bg-cyan-300 [animation-delay:-0.15s]" />
