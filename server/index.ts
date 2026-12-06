@@ -4,7 +4,6 @@ import express from 'express'
 import { ApiError, GoogleGenAI } from '@google/genai'
 
 const PORT = Number(process.env.PORT) || 3001
-const MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
 const ACCESS_TOKEN = process.env.APP_ACCESS_TOKEN || ''
 const MAX_MESSAGES = 40
 const MAX_CHARS = 8000
@@ -15,9 +14,95 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 - 모르는 것은 추측하지 말고 모른다고 말한다.
 - 너는 현재 대화만 할 수 있다. 일정 등록, 파일 수정, 외부 전송 같은 실제 작업은 실행할 수 없으므로 실행했다고 말하지 않는다.`
 
-// API key is read from the server environment only (GEMINI_API_KEY); never sent to the browser.
-const API_KEY = process.env.GEMINI_API_KEY || ''
-const ai = new GoogleGenAI({ apiKey: API_KEY })
+
+// API keys are read from the server environment only; never sent to the browser.
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || ''
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
+const GROQ_API_KEY = process.env.GROQ_API_KEY || ''
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b'
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000
+
+const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null
+
+type Emit = (data: object) => void
+type Provider = {
+  name: string
+  enabled: boolean
+  blockedUntil: number
+  run: (messages: ChatMessage[], emit: Emit, signal: AbortSignal) => Promise<void>
+}
+
+/** Error with an HTTP status, so quota errors (429) can trigger fallback. */
+class ProviderError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+function finishNotice(emit: Emit, reason: string | undefined) {
+  if (reason === 'SAFETY' || reason === 'PROHIBITED_CONTENT' || reason === 'content_filter')
+    emit({ type: 'error', error: '이 요청에는 답변할 수 없습니다.' })
+  else if (reason === 'MAX_TOKENS' || reason === 'length') emit({ type: 'notice', text: '답변이 길어 중간에 잘렸습니다.' })
+}
+
+async function runGemini(messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
+  try {
+    const stream = await gemini!.models.generateContentStream({
+      model: GEMINI_MODEL,
+      contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      config: { systemInstruction: SYSTEM_PROMPT, abortSignal: signal },
+    })
+    let finish: string | undefined
+    for await (const chunk of stream) {
+      if (chunk.text) emit({ type: 'text', text: chunk.text })
+      finish = chunk.candidates?.[0]?.finishReason ?? finish
+    }
+    finishNotice(emit, finish)
+  } catch (err) {
+    if (err instanceof ApiError) throw new ProviderError(err.status, err.message)
+    throw err
+  }
+}
+
+async function runGroq(messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: GROQ_MODEL,
+      stream: true,
+      messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
+    }),
+    signal,
+  })
+  if (!res.ok || !res.body) throw new ProviderError(res.status, await res.text().catch(() => ''))
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  let finish: string | undefined
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += value
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      if (!line.startsWith('data: ') || line === 'data: [DONE]') continue
+      const choice = JSON.parse(line.slice(6)).choices?.[0]
+      if (choice?.delta?.content) emit({ type: 'text', text: choice.delta.content })
+      finish = choice?.finish_reason ?? finish
+    }
+  }
+  finishNotice(emit, finish)
+}
+
+const providers: Provider[] = [
+  { name: 'gemini', enabled: Boolean(GEMINI_API_KEY), blockedUntil: 0, run: runGemini },
+  { name: 'groq', enabled: Boolean(GROQ_API_KEY), blockedUntil: 0, run: runGroq },
+]
+
 
 const app = express()
 app.disable('x-powered-by')
@@ -47,8 +132,9 @@ app.use('/api', (req, res, next) => {
   next()
 })
 
+
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, model: MODEL, apiKeyConfigured: Boolean(API_KEY) })
+  res.json({ ok: true, providers: providers.filter((p) => p.enabled).map((p) => p.name) })
 })
 
 app.post('/api/chat', async (req, res) => {
@@ -57,8 +143,9 @@ app.post('/api/chat', async (req, res) => {
     res.status(400).json({ error: result })
     return
   }
-  if (!API_KEY) {
-    res.status(500).json({ error: '서버에 GEMINI_API_KEY가 설정되지 않았습니다.' })
+  const active = providers.filter((p) => p.enabled)
+  if (active.length === 0) {
+    res.status(500).json({ error: '서버에 AI API 키(GEMINI_API_KEY 또는 GROQ_API_KEY)가 설정되지 않았습니다.' })
     return
   }
 
@@ -68,39 +155,45 @@ app.post('/api/chat', async (req, res) => {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   })
-  const send = (data: object) => res.write(`data: ${JSON.stringify(data)}\n\n`)
+  let sentText = false
+  const emit: Emit = (data) => {
+    if ((data as { type: string }).type === 'text') sentText = true
+    res.write(`data: ${JSON.stringify(data)}\n\n`)
+  }
 
   const controller = new AbortController()
   res.on('close', () => {
     if (!res.writableFinished) controller.abort()
   })
 
-  try {
-    const stream = await ai.models.generateContentStream({
-      model: MODEL,
-      contents: result.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-      config: { systemInstruction: SYSTEM_PROMPT, abortSignal: controller.signal },
-    })
-    let finish: string | undefined
-    for await (const chunk of stream) {
-      if (chunk.text) send({ type: 'text', text: chunk.text })
-      finish = chunk.candidates?.[0]?.finishReason ?? finish
+  // Try providers in order; skip one whose free quota recently ran out.
+  // Fall back only if nothing was streamed yet, so a reply is never mixed from two AIs.
+  const now = Date.now()
+  const order = [...active.filter((p) => p.blockedUntil <= now), ...active.filter((p) => p.blockedUntil > now)]
+  let lastErr: unknown
+  for (const p of order) {
+    try {
+      await p.run(result, emit, controller.signal)
+      emit({ type: 'done' })
+      res.end()
+      return
+    } catch (err) {
+      if (controller.signal.aborted) return
+      console.error(`[chat:${p.name}]`, err instanceof ProviderError ? `${err.status} ${err.message.slice(0, 300)}` : err)
+      lastErr = err
+      if (err instanceof ProviderError && err.status === 429) p.blockedUntil = Date.now() + QUOTA_COOLDOWN_MS
+      const retryable = !(err instanceof ProviderError) || err.status === 429 || err.status >= 500
+      if (sentText || !retryable) break
     }
-    if (finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT') send({ type: 'error', error: '이 요청에는 답변할 수 없습니다.' })
-    else if (finish === 'MAX_TOKENS') send({ type: 'notice', text: '답변이 길어 중간에 잘렸습니다.' })
-    send({ type: 'done' })
-  } catch (err) {
-    if (controller.signal.aborted) return
-    console.error('[chat]', err)
-    send({ type: 'error', error: describeError(err) })
   }
+  emit({ type: 'error', error: describeError(lastErr) })
   res.end()
 })
 
 function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
+  if (err instanceof ProviderError) {
     if (err.status === 400 || err.status === 401 || err.status === 403) return 'API 키가 올바르지 않거나 요청을 처리할 수 없습니다.'
-    if (err.status === 429) return '무료 사용량을 초과했습니다. 잠시 후 다시 시도하세요.'
+    if (err.status === 429) return '무료 사용량을 모두 썼습니다. 잠시 후 다시 시도하세요.'
     return `AI 서버 오류가 발생했습니다 (${err.status}).`
   }
   if (err instanceof TypeError) return 'AI 서버에 연결할 수 없습니다.'
