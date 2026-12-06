@@ -7,4 +7,5 @@
 |---|---|---|---|---|---|---|
 | Gmail | 검색, 읽기, 초안, 발송(승인) | `connectors-google.md` 1~5 | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 실제 로그인 테스트 | - |
 | Google Calendar | 일정 조회, 등록, 삭제(승인, 1개 일치 시만) | Calendar API 사용 + 범위 2개 (`connectors-google.md` 7) | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 실제 로그인 테스트 | - |
-| Google Drive | 파일 검색, 정보, 업로드·휴지통·공유(승인, JARVIS가 만든 파일만) | Drive API 사용 + 범위 2개 (`connectors-google.md` 8) | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 다른 사람이 만든 파일 삭제·공유는 범위상 불가(의도) | Google Docs |
+| Google Drive | 파일 검색, 정보, 업로드·휴지통·공유(승인, JARVIS가 만든 파일만) | Drive API 사용 + 범위 2개 (`connectors-google.md` 8) | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 다른 사람이 만든 파일 삭제·공유는 범위상 불가(의도) | - |
+| Google Docs | 문서 읽기(이름/링크), 새 문서 작성, JARVIS 문서에 내용 추가 | Docs API 사용 + 범위 3개 (`connectors-google.md` 8) | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 사용자가 만든 문서 수정은 범위상 불가(의도) | Google Sheets |

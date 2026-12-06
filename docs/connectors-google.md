@@ -60,6 +60,7 @@ JARVIS에서 앱을 연결하거나 권한을 켤 때마다 Google 승인 화면
 | 앱 | 사용할 API | 범위 (조회 / 작성 / 발송·삭제) | 참고 |
 |---|---|---|---|
 | Google Drive | Google Drive API | `drive.metadata.readonly` / - / `drive.file` | 조회는 이름·링크만. 업로드·휴지통 이동·공유는 JARVIS가 만든 파일에만, 승인 후 실행 |
+| Google Docs | Google Docs API (+ Drive API) | `documents.readonly` + `drive.metadata.readonly` / `drive.file` / - | 읽기는 이름 또는 링크로. 작성은 새 문서, 내용 추가는 JARVIS가 만든 문서만 |
 
 ## API (서버, `x-access-token` 필요)
 - `GET /api/connectors/status` – Google 설정 여부, 토큰 저장 방식
