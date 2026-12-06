@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { ChatError, setToken, streamChat, type Message } from './lib/chat'
 import MemoryPanel from './MemoryPanel'
+import { useVoice } from './lib/voice'
 
 const PROJECT_KEY = 'jarvis.project'
 
@@ -30,6 +31,9 @@ export default function App() {
   const [project, setProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '')
   const [panelOpen, setPanelOpen] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  // Voice: a finished utterance is sent like a typed message (latest send via ref).
+  const sendRef = useRef<(text: string) => void>(() => {})
+  const voice = useVoice((text) => sendRef.current(text))
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -47,6 +51,8 @@ export default function App() {
   async function send(text: string) {
     const content = text.trim()
     if (!content || loading) return
+    voice.stopSpeaking() // a new question interrupts the previous spoken answer
+    let full = ''
     const history: Message[] = [...messages, { role: 'user', content }]
     setMessages([...history, { role: 'assistant', content: '' }])
     setInput('')
@@ -57,17 +63,21 @@ export default function App() {
     try {
       const notice = await streamChat(
         history,
-        (chunk) =>
+        (chunk) => {
+          full += chunk
           setMessages((prev) => {
             const next = [...prev]
             const last = next[next.length - 1]
             next[next.length - 1] = { ...last, content: last.content + chunk }
             return next
-          }),
+          })
+        },
         ctrl.signal,
         { conversationId, project },
       )
       if (notice) setError(notice)
+      // Speak only after the whole answer has arrived (if voice output is on).
+      voice.speak(full)
     } catch (e) {
       if (ctrl.signal.aborted) return
       // Drop the empty assistant bubble and restore the input so the user can retry.
@@ -81,8 +91,11 @@ export default function App() {
     }
   }
 
+  sendRef.current = send
+
   function stop() {
     abortRef.current?.abort()
+    voice.stopAll()
     setMessages((prev) => (prev[prev.length - 1]?.content ? prev : prev.slice(0, -2)))
   }
 
@@ -100,6 +113,7 @@ export default function App() {
 
   function reset() {
     abortRef.current?.abort()
+    voice.stopAll()
     setMessages([])
     setError(null)
     setConversationId(crypto.randomUUID())
@@ -130,31 +144,54 @@ export default function App() {
         }}
       />
 
-      <header className="relative z-10 flex items-center justify-between border-b border-cyan-400/10 bg-navy-950/60 px-4 py-3 backdrop-blur-md sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))]">
-        <div className="flex items-center gap-3">
+      <header className="relative z-10 flex items-center justify-between gap-2 border-b border-cyan-400/10 bg-navy-950/60 px-3 py-3 backdrop-blur-md sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <Orb size="sm" active={loading} />
           <div>
-            <h1 className="bg-gradient-to-r from-cyan-300 to-sky-400 bg-clip-text text-lg font-semibold tracking-[0.3em] text-transparent">
+            <h1 className="bg-gradient-to-r from-cyan-300 to-sky-400 bg-clip-text text-base font-semibold tracking-[0.2em] text-transparent sm:text-lg sm:tracking-[0.3em]">
               JARVIS
             </h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <span className={`h-1.5 w-1.5 rounded-full ${loading ? 'bg-amber-300' : 'bg-teal-400'}`} />
-              {loading ? '응답 생성 중' : '온라인'}
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${voice.listening ? 'animate-pulse bg-rose-400' : voice.speaking ? 'animate-pulse bg-cyan-300' : loading ? 'bg-amber-300' : 'bg-teal-400'}`}
+              />
+              <span aria-live="polite">{voice.listening ? '듣는 중' : loading ? '응답 생성 중' : voice.speaking ? '말하는 중' : '온라인'}</span>
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {project && <span className="hidden max-w-[10rem] truncate rounded-md bg-sky-500/15 px-2 py-1 text-[11px] text-sky-200 sm:inline">{project}</span>}
+          {voice.speaking && (
+            <button
+              onClick={voice.stopSpeaking}
+              className="whitespace-nowrap rounded-lg border border-cyan-300/40 bg-cyan-400/10 px-2.5 py-1.5 text-xs text-cyan-100 transition hover:bg-cyan-400/20"
+              aria-label="음성 중지"
+            >
+              ■<span className="hidden sm:inline"> 음성</span> 중지
+            </button>
+          )}
+          <button
+            onClick={voice.toggleOutput}
+            aria-pressed={voice.outputOn}
+            aria-label={voice.outputOn ? '음성 출력 끄기' : '음성 출력 켜기'}
+            title={voice.outputOn ? '음성 출력 끄기' : '음성 출력 켜기'}
+            className={`rounded-lg border px-2.5 py-1.5 transition ${voice.outputOn ? 'border-cyan-300/50 bg-cyan-400/15 text-cyan-100' : 'border-cyan-400/20 text-slate-400 hover:text-cyan-200'}`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M11 5 6 9H2v6h4l5 4V5z" />
+              {voice.outputOn ? <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" /> : <path d="m22 9-6 6M16 9l6 6" />}
+            </svg>
+          </button>
           <button
             onClick={() => setPanelOpen(true)}
-            className="rounded-lg border border-cyan-400/20 px-3 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10"
+            className="whitespace-nowrap rounded-lg border border-cyan-400/20 px-2.5 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10 sm:px-3"
           >
             기억
           </button>
           {!empty && (
             <button
               onClick={reset}
-              className="rounded-lg border border-cyan-400/20 px-3 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10"
+              className="whitespace-nowrap rounded-lg border border-cyan-400/20 px-2.5 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10 sm:px-3"
             >
               새 대화
             </button>
@@ -221,6 +258,20 @@ export default function App() {
               </button>
             </div>
           )}
+          {voice.voiceError && (
+            <div role="alert" className="mb-2 flex items-start justify-between gap-3 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
+              <span>{voice.voiceError}</span>
+              <button onClick={voice.clearVoiceError} className="text-amber-200 hover:text-white" aria-label="닫기">
+                ✕
+              </button>
+            </div>
+          )}
+          {voice.listening && (
+            <div className="mb-2 flex items-center gap-2 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-100" aria-live="polite">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rose-400" />
+              <span className="truncate">{voice.interim || '듣고 있어요… 말씀하세요'}</span>
+            </div>
+          )}
           {needToken && (
             <form
               className="mb-2 flex gap-2"
@@ -245,6 +296,30 @@ export default function App() {
             onSubmit={onSubmit}
             className="flex items-end gap-2 rounded-2xl border border-cyan-400/20 bg-navy-900/80 p-2 shadow-[0_0_30px_rgb(14_165_233/0.08)] transition focus-within:border-cyan-300/50 focus-within:shadow-[0_0_30px_rgb(14_165_233/0.2)]"
           >
+            <button
+              type="button"
+              onClick={voice.listening ? voice.stopListening : voice.startListening}
+              disabled={loading}
+              aria-pressed={voice.listening}
+              aria-label={voice.listening ? '음성 입력 중지' : '음성으로 말하기'}
+              title={voice.sttSupported ? (voice.listening ? '음성 입력 중지' : '음성으로 말하기') : '이 브라우저는 음성 인식을 지원하지 않습니다'}
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition disabled:opacity-30 ${
+                voice.listening
+                  ? 'animate-pulse border-rose-400/60 bg-rose-500/20 text-rose-100'
+                  : voice.sttSupported
+                    ? 'border-cyan-400/25 text-cyan-200 hover:bg-cyan-400/10'
+                    : 'border-slate-600/40 text-slate-500'
+              }`}
+            >
+              {voice.listening ? (
+                <span className="h-3 w-3 rounded-sm bg-rose-200" aria-hidden />
+              ) : (
+                <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <rect x="9" y="3" width="6" height="11" rx="3" />
+                  <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+                </svg>
+              )}
+            </button>
             <textarea
               ref={inputRef}
               value={input}
@@ -273,7 +348,7 @@ export default function App() {
               </button>
             )}
           </form>
-          <p className="mt-2 text-center text-[11px] text-slate-500">Enter 전송 · Shift+Enter 줄바꿈</p>
+          <p className="mt-2 text-center text-[11px] text-slate-500">Enter 전송 · Shift+Enter 줄바꿈 · 🎤 음성 입력</p>
         </div>
       </footer>
     </div>
