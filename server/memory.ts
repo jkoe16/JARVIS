@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { analyze, relevance, searchTerms, type Query } from './semantic.js'
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
@@ -121,7 +122,8 @@ const DUPLICATE_SCORE = 0.65
 const SAME_SCORE = 0.9
 // Same type and this similar, and the user said it changed = replace it.
 const CORRECTION_SCORE = 0.4
-const RELATED_SCORE = 0.15
+// Minimum combined relevance (semantic.ts) for a memory to be sent with a question.
+const RELATED_SCORE = 0.3
 
 const EXTRACT_PROMPT = `너는 개인 비서의 기억 관리자다. 사용자와 비서의 최근 대화 한 턴과, 이미 저장된 관련 기억 목록을 보고 장기 기억 변경 사항을 JSON으로만 출력한다.
 
@@ -256,23 +258,31 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
   ): Promise<{ text: string; notice?: string; used: number }> {
     if (!store) return { text: '', used: 0 }
     try {
+      const q = analyze(query)
       const [all, related, pastHits, recentConvs] = await Promise.all([
-        store.listMemories(userId, project),
+        // No project selected = search all projects; a selected project only sees its own + global memories.
+        store.listMemories(userId, project || null),
         store.searchMemories(userId, query, project, 10),
-        searchPastMessages(userId, query, opts.conversationId),
+        searchPastMessages(userId, q, opts.conversationId),
         project && opts.isNewConversation ? store.listConversations(userId, project) : Promise.resolve([]),
       ])
-      const byId = new Map(all.map((m) => [m.id, m]))
 
-      // 1) Memories: related to the question (score), core profile (few, most important),
-      //    and this project's notes. Unrelated low-importance memories are not sent.
-      const picked = new Map<string, Memory>()
-      for (const r of related) if (r.score >= RELATED_SCORE && byId.has(r.id)) picked.set(r.id, byId.get(r.id)!)
-      for (const m of all.filter((m) => m.type === 'profile' || (m.type === 'preference' && m.importance >= 4)).slice(0, 6)) picked.set(m.id, m)
-      if (project) for (const m of all.filter((m) => m.project === project).slice(0, 8)) picked.set(m.id, m)
-      // Newest first, so if two memories conflict the AI sees the latest one first.
+      // 1) Memories scored by meaning (synonyms, concepts, keywords, DB trigram score).
+      //    Sent: relevant ones, a few core profile facts, and this project's notes.
+      const dbScore = new Map(related.map((r) => [r.id, Number(r.score) || 0]))
+      const scored = all.map((m) => ({ m, score: relevance(q, m.content, m.type, dbScore.get(m.id) ?? 0) }))
+      const picked = new Map<string, { m: Memory; score: number }>()
+      for (const x of scored.filter((x) => x.score >= RELATED_SCORE).sort((a, b) => b.score - a.score).slice(0, 8)) picked.set(x.m.id, x)
+      for (const x of scored.filter((x) => x.m.type === 'profile' || (x.m.type === 'preference' && x.m.importance >= 4)).slice(0, 4))
+        if (!picked.has(x.m.id)) picked.set(x.m.id, x)
+      if (project)
+        for (const x of scored.filter((x) => x.m.project === project).sort((a, b) => b.score - a.score).slice(0, 6))
+          if (!picked.has(x.m.id)) picked.set(x.m.id, x)
+      // Most relevant first; within similar relevance the newest first, so conflicts resolve to the latest.
+      const bucket = (s: number) => Math.round(s * 4)
       const memLines = [...picked.values()]
-        .sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? ''))
+        .sort((a, b) => bucket(b.score) - bucket(a.score) || (b.m.updated_at ?? '').localeCompare(a.m.updated_at ?? ''))
+        .map((x) => x.m)
         .map((m) => `- (${(m.updated_at ?? '').slice(0, 10) || '날짜 미상'}) ${m.project ? `[${m.project}] ` : ''}${m.content}`)
 
       // 2) Related past conversation snippets (other conversations only).
@@ -316,8 +326,8 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
   }
 
   /** Searches past messages by the question's key words (other conversations only). */
-  async function searchPastMessages(userId: string, query: string, currentConv?: string) {
-    const words = keywords(query).slice(0, 3)
+  async function searchPastMessages(userId: string, q: Query, currentConv?: string) {
+    const words = searchTerms(q)
     if (!words.length) return []
     const results = await Promise.all(words.map((w) => store!.searchMessages(userId, w.replace(/[%_\\]/g, (c) => `\\${c}`))))
     const seen = new Set<string>()
@@ -329,8 +339,13 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
       hits.push(h)
     }
     // Messages matching more key words first.
-    const score = (c: string) => words.filter((w) => c.includes(w)).length
-    return hits.sort((a, b) => score(b.content) - score(a.content)).slice(0, 4)
+    const score = (c: string) => relevance(q, c, '')
+    return hits
+      .map((h) => ({ h, s: score(h.content) }))
+      .filter((x) => x.s >= RELATED_SCORE)
+      .sort((a, b) => b.s - a.s)
+      .slice(0, 4)
+      .map((x) => x.h)
   }
 
   /** Saves the turn (only the two new messages) and applies extracted memory changes. Never throws. */
