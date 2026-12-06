@@ -8,7 +8,8 @@
     "build": "tsc -b tsconfig.app.json tsconfig.node.json && vite build && tsc -p tsconfig.server.json",
     "preview": "vite preview",
     "dev:server": "tsc -p tsconfig.server.json && node server-dist/index.js",
-    "start": "node server-dist/index.js"
+    "start": "node server-dist/index.js",
+    "test:connectors": "tsc -p tsconfig.server.json && node --test server-dist/connectors/connectors.test.js server-dist/connectors/google/gmail.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
