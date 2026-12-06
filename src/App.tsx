@@ -73,6 +73,7 @@ export default function App() {
   // Voice: a finished utterance is sent like a typed message (latest send via ref).
   const sendRef = useRef<(text: string) => void>(() => {})
   const voice = useVoice((text) => sendRef.current(text))
+  voice.setOnWake(() => setAvatarOn(true)) // "자비스" brings the hologram up (not saved as a setting)
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -180,7 +181,7 @@ export default function App() {
       <div className="grid-overlay pointer-events-none fixed inset-0" />
       {avatarOn && !empty && (
         <div className="pointer-events-none fixed inset-0 z-0 grid place-items-center opacity-20" aria-hidden>
-          <HoloAvatar active={loading || voice.speaking} className="h-[70vmin] w-[70vmin]" />
+          <HoloAvatar active={loading || voice.speaking || voice.listening} className="h-[70vmin] w-[70vmin]" />
         </div>
       )}
       <MemoryPanel
@@ -209,7 +210,7 @@ export default function App() {
               <span
                 className={`h-1.5 w-1.5 rounded-full ${phase === 'listening' ? 'animate-pulse bg-rose-400' : phase === 'speaking' ? 'animate-pulse bg-cyan-300' : phase === 'thinking' ? 'animate-pulse bg-amber-300' : 'bg-teal-400'}`}
               />
-              <span aria-live="polite">{PHASE_LABEL[phase] ?? (voice.convo ? '음성 대화 중' : '온라인')}</span>
+              <span aria-live="polite">{PHASE_LABEL[phase] ?? (voice.convo ? '음성 대화 중' : voice.standby ? '“자비스” 대기 중' : '온라인')}</span>
             </p>
           </div>
         </div>
@@ -271,7 +272,7 @@ export default function App() {
           {empty ? (
             <div className={`flex flex-col items-center text-center ${avatarOn ? 'pt-[2vh]' : 'pt-[8vh]'}`}>
               {avatarOn ? (
-                <HoloAvatar active={loading || voice.speaking} className="h-60 w-60 sm:h-72 sm:w-72 lg:h-80 lg:w-80" />
+                <HoloAvatar active={loading || voice.speaking || voice.listening} className="h-60 w-60 sm:h-72 sm:w-72 lg:h-80 lg:w-80" />
               ) : (
                 <Orb />
               )}
@@ -438,7 +439,21 @@ export default function App() {
               </button>
             )}
           </form>
-          <p className="mt-2 text-center text-[11px] text-slate-500">Enter 전송 · Shift+Enter 줄바꿈 · 🎤 음성 대화 (다시 누르면 종료)</p>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            <span className="hidden sm:inline">Enter 전송 · Shift+Enter 줄바꿈 · 🎤 음성 대화</span>
+            <button
+              type="button"
+              onClick={voice.toggleWake}
+              aria-pressed={voice.wakeOn}
+              aria-label={voice.wakeOn ? '호출 대기 끄기' : '호출 대기 켜기'}
+              title="이 탭이 열려 있고 화면이 켜져 있을 때만 대기합니다"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition ${voice.wakeOn ? 'border-cyan-300/50 bg-cyan-400/10 text-cyan-100' : 'border-slate-600/50 hover:text-cyan-200'}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${voice.standby ? 'animate-pulse bg-cyan-300' : voice.wakeOn ? 'bg-cyan-300/60' : 'bg-slate-500'}`} />
+              “자비스” 호출 {voice.wakeOn ? '켜짐' : '꺼짐'}
+            </button>
+            {voice.wakeOn && <span>탭이 열려 있고 화면이 켜져 있을 때만 들어요</span>}
+          </div>
         </div>
       </footer>
     </div>
