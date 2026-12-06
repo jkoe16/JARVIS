@@ -20,6 +20,42 @@ function Orb({ active, size = 'lg' }: { active?: boolean; size?: 'sm' | 'lg' }) 
   )
 }
 
+const PHASE_LABEL: Record<string, string> = { listening: '듣는 중', thinking: '생각하는 중', speaking: '말하는 중' }
+const HUD_STYLE: Record<string, string> = {
+  listening: 'border-rose-400/30 bg-rose-500/10 text-rose-100',
+  thinking: 'border-amber-400/30 bg-amber-500/10 text-amber-100',
+  speaking: 'border-cyan-400/30 bg-cyan-500/10 text-cyan-100',
+  idle: 'border-cyan-400/15 bg-navy-900/60 text-slate-300',
+}
+
+/** Listening: pulsing ring · thinking: bouncing dots · speaking: equalizer bars. */
+function PhaseIcon({ phase }: { phase: string }) {
+  if (phase === 'listening')
+    return (
+      <span className="relative flex h-3 w-3 shrink-0" aria-hidden>
+        <span className="absolute inset-0 animate-ping rounded-full bg-rose-400/70" />
+        <span className="relative h-3 w-3 rounded-full bg-rose-400" />
+      </span>
+    )
+  if (phase === 'thinking')
+    return (
+      <span className="inline-flex shrink-0 gap-1" aria-hidden>
+        {['-0.3s', '-0.15s', '0s'].map((d) => (
+          <span key={d} className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-300" style={{ animationDelay: d }} />
+        ))}
+      </span>
+    )
+  if (phase === 'speaking')
+    return (
+      <span className="inline-flex h-4 shrink-0 items-end gap-0.5" aria-hidden>
+        {[0, 0.2, 0.4, 0.1].map((d) => (
+          <span key={d} className="w-1 animate-eq rounded-sm bg-cyan-300" style={{ animationDelay: `${d}s` }} />
+        ))}
+      </span>
+    )
+  return <span className="h-2 w-2 shrink-0 rounded-full bg-slate-500" aria-hidden />
+}
+
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -52,6 +88,7 @@ export default function App() {
     const content = text.trim()
     if (!content || loading) return
     voice.stopSpeaking() // a new question interrupts the previous spoken answer
+    voice.stopListening() // no second voice input while this one is being answered
     let full = ''
     const history: Message[] = [...messages, { role: 'user', content }]
     setMessages([...history, { role: 'assistant', content: '' }])
@@ -76,10 +113,11 @@ export default function App() {
         { conversationId, project },
       )
       if (notice) setError(notice)
-      // Speak only after the whole answer has arrived (if voice output is on).
-      voice.speak(full)
+      // Speak only after the whole answer has arrived; in voice conversation the mic reopens afterwards.
+      voice.onReply(full)
     } catch (e) {
       if (ctrl.signal.aborted) return
+      voice.replyFailed()
       // Drop the empty assistant bubble and restore the input so the user can retry.
       setMessages((prev) => (prev[prev.length - 1]?.content ? prev : prev.slice(0, -2)))
       if (e instanceof ChatError && e.status === 401) setNeedToken(true)
@@ -125,6 +163,7 @@ export default function App() {
   }
 
   const empty = messages.length === 0
+  const phase = voice.listening ? 'listening' : loading ? 'thinking' : voice.speaking ? 'speaking' : 'idle'
 
   return (
     <div className="relative flex h-dvh flex-col">
@@ -146,16 +185,16 @@ export default function App() {
 
       <header className="relative z-10 flex items-center justify-between gap-2 border-b border-cyan-400/10 bg-navy-950/60 px-3 py-3 backdrop-blur-md sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))]">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <Orb size="sm" active={loading} />
+          <Orb size="sm" active={loading || voice.speaking} />
           <div>
             <h1 className="bg-gradient-to-r from-cyan-300 to-sky-400 bg-clip-text text-base font-semibold tracking-[0.2em] text-transparent sm:text-lg sm:tracking-[0.3em]">
               JARVIS
             </h1>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <span
-                className={`h-1.5 w-1.5 rounded-full ${voice.listening ? 'animate-pulse bg-rose-400' : voice.speaking ? 'animate-pulse bg-cyan-300' : loading ? 'bg-amber-300' : 'bg-teal-400'}`}
+                className={`h-1.5 w-1.5 rounded-full ${phase === 'listening' ? 'animate-pulse bg-rose-400' : phase === 'speaking' ? 'animate-pulse bg-cyan-300' : phase === 'thinking' ? 'animate-pulse bg-amber-300' : 'bg-teal-400'}`}
               />
-              <span aria-live="polite">{voice.listening ? '듣는 중' : loading ? '응답 생성 중' : voice.speaking ? '말하는 중' : '온라인'}</span>
+              <span aria-live="polite">{PHASE_LABEL[phase] ?? (voice.convo ? '음성 대화 중' : '온라인')}</span>
             </p>
           </div>
         </div>
@@ -163,7 +202,7 @@ export default function App() {
           {project && <span className="hidden max-w-[10rem] truncate rounded-md bg-sky-500/15 px-2 py-1 text-[11px] text-sky-200 sm:inline">{project}</span>}
           {voice.speaking && (
             <button
-              onClick={voice.stopSpeaking}
+              onClick={voice.interrupt}
               className="whitespace-nowrap rounded-lg border border-cyan-300/40 bg-cyan-400/10 px-2.5 py-1.5 text-xs text-cyan-100 transition hover:bg-cyan-400/20"
               aria-label="음성 중지"
             >
@@ -266,10 +305,29 @@ export default function App() {
               </button>
             </div>
           )}
-          {voice.listening && (
-            <div className="mb-2 flex items-center gap-2 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-100" aria-live="polite">
-              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rose-400" />
-              <span className="truncate">{voice.interim || '듣고 있어요… 말씀하세요'}</span>
+          {(voice.convo || voice.listening) && (
+            <div
+              data-phase={phase}
+              className={`mb-2 flex items-center gap-3 rounded-lg border px-3 py-2 text-sm ${HUD_STYLE[phase]}`}
+              aria-live="polite"
+            >
+              <PhaseIcon phase={phase} />
+              <span className="min-w-0 flex-1 truncate">
+                {phase === 'listening'
+                  ? voice.interim || '듣고 있어요… 말씀하세요'
+                  : phase === 'thinking'
+                    ? '생각하는 중…'
+                    : phase === 'speaking'
+                      ? voice.bargeInSupported
+                        ? '말하는 중… 말씀하시면 멈춰요'
+                        : '말하는 중… ■ 중지로 끊기'
+                      : '잠시만요…'}
+              </span>
+              {voice.convo && (
+                <button onClick={voice.endConversation} className="shrink-0 whitespace-nowrap rounded-md border border-current/30 px-2 py-0.5 text-xs hover:bg-white/10">
+                  대화 종료
+                </button>
+              )}
             </div>
           )}
           {needToken && (
@@ -298,20 +356,20 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={voice.listening ? voice.stopListening : voice.startListening}
-              disabled={loading}
-              aria-pressed={voice.listening}
-              aria-label={voice.listening ? '음성 입력 중지' : '음성으로 말하기'}
-              title={voice.sttSupported ? (voice.listening ? '음성 입력 중지' : '음성으로 말하기') : '이 브라우저는 음성 인식을 지원하지 않습니다'}
+              onClick={voice.convo ? voice.endConversation : voice.startConversation}
+              disabled={loading && !voice.convo}
+              aria-pressed={voice.convo}
+              aria-label={voice.convo ? '음성 대화 종료' : '음성 대화 시작'}
+              title={voice.sttSupported ? (voice.convo ? '음성 대화 종료' : '음성 대화 시작') : '이 브라우저는 음성 인식을 지원하지 않습니다'}
               className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition disabled:opacity-30 ${
-                voice.listening
+                voice.convo
                   ? 'animate-pulse border-rose-400/60 bg-rose-500/20 text-rose-100'
                   : voice.sttSupported
                     ? 'border-cyan-400/25 text-cyan-200 hover:bg-cyan-400/10'
                     : 'border-slate-600/40 text-slate-500'
               }`}
             >
-              {voice.listening ? (
+              {voice.convo ? (
                 <span className="h-3 w-3 rounded-sm bg-rose-200" aria-hidden />
               ) : (
                 <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -348,7 +406,7 @@ export default function App() {
               </button>
             )}
           </form>
-          <p className="mt-2 text-center text-[11px] text-slate-500">Enter 전송 · Shift+Enter 줄바꿈 · 🎤 음성 입력</p>
+          <p className="mt-2 text-center text-[11px] text-slate-500">Enter 전송 · Shift+Enter 줄바꿈 · 🎤 음성 대화 (다시 누르면 종료)</p>
         </div>
       </footer>
     </div>

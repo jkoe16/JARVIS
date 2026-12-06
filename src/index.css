@@ -31,4 +31,6 @@ body {
 }
 .animate-spin-slow { animation: spin-slow 12s linear infinite; }
 .animate-spin-rev { animation: spin-slow 18s linear infinite reverse; }
+.animate-eq { height: 30%; animation: eq 0.9s ease-in-out infinite; }
+@keyframes eq { 0%, 100% { height: 30%; } 50% { height: 100%; } }
 .animate-pulse-glow { animation: pulse-glow 2.4s ease-in-out infinite; }

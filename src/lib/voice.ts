@@ -17,6 +17,26 @@ type Recognition = {
 type RecognitionCtor = new () => Recognition
 
 const OUTPUT_KEY = 'jarvis.voiceOutput'
+const MAX_SILENCE = 3 // conversation ends after this many silent listens in a row
+const DEDUPE_MS = 4000 // same sentence again within this window is ignored
+
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+/** True if what the mic heard is (probably) JARVIS's own voice coming from the speaker. */
+export function isEcho(heard: string, spoken: string): boolean {
+  const h = norm(heard)
+  if (h.length < 2) return true // too short to be a real interruption
+  if (!spoken) return false
+  if (spoken.includes(h)) return true
+  let hit = 0
+  for (let i = 0; i < h.length - 1; i++) if (spoken.includes(h.slice(i, i + 2))) hit++
+  return hit / (h.length - 1) >= 0.6
+}
+
+// iOS Safari cuts speech output when the mic opens, so barge-in is disabled there.
+const isIOS = () =>
+  typeof navigator !== 'undefined' &&
+  (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 
 function getRecognitionCtor(): RecognitionCtor | null {
   const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor }
@@ -65,24 +85,43 @@ export function speechChunks(text: string, max = 180): string[] {
 
 /**
  * Browser-only voice (free): Korean speech-to-text and text-to-speech.
- * - Only one recognition at a time; starting the mic stops any speech (no mic/speaker conflict).
+ * - Only one recognition at a time; normal listening stops any speech (no mic/speaker conflict).
  * - speak() cancels whatever is playing first (no duplicate playback).
+ * - Conversation mode: reply is spoken, then the mic reopens; talking over JARVIS interrupts it (barge-in).
  */
 export function useVoice(onFinalText: (text: string) => void) {
   const Ctor = typeof window !== 'undefined' ? getRecognitionCtor() : null
   const sttSupported = Boolean(Ctor)
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
   const [listening, setListening] = useState(false)
-  const [speaking, setSpeaking] = useState(false)
+  const [speaking, setSpeakingState] = useState(false)
   const [interim, setInterim] = useState('')
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [outputOn, setOutputOn] = useState(() => ttsSupported && localStorage.getItem(OUTPUT_KEY) === 'on')
+  const [convo, setConvo] = useState(false)
   const recRef = useRef<Recognition | null>(null)
+  const bargeRef = useRef(false) // current recognition is a barge-in watcher (not yet user input)
   const finalRef = useRef(onFinalText)
   const speakIdRef = useRef(0)
+  const speakingRef = useRef(false)
+  const spokenRef = useRef('') // normalized text being spoken, for the echo filter
   const outputRef = useRef(outputOn)
+  const convoRef = useRef(false)
+  const silenceRef = useRef(0)
+  const lastSentRef = useRef({ text: '', at: 0 })
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   finalRef.current = onFinalText
   outputRef.current = outputOn
+  const bargeInSupported = !isIOS()
+
+  const setSpeaking = (v: boolean) => {
+    speakingRef.current = v
+    setSpeakingState(v)
+  }
+  const clearTimer = () => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = null
+  }
 
   const stopSpeaking = useCallback(() => {
     speakIdRef.current++
@@ -93,6 +132,7 @@ export function useVoice(onFinalText: (text: string) => void) {
   const stopListening = useCallback(() => {
     const rec = recRef.current
     recRef.current = null
+    bargeRef.current = false
     if (rec) {
       rec.onresult = rec.onerror = rec.onend = null
       rec.abort()
@@ -101,73 +141,193 @@ export function useVoice(onFinalText: (text: string) => void) {
     setInterim('')
   }, [])
 
-  const startListening = useCallback(() => {
-    setVoiceError(null)
-    if (!Ctor) {
-      setVoiceError('이 브라우저는 음성 인식을 지원하지 않습니다. PC·Android는 Chrome 또는 Edge, iPhone은 Safari 최신 버전을 사용해 주세요.')
-      return
-    }
-    if (recRef.current) return // already listening
-    stopSpeaking() // never listen while JARVIS is talking
-    const rec = new Ctor()
-    rec.lang = 'ko-KR'
-    rec.interimResults = true
-    rec.continuous = false
-    rec.maxAlternatives = 1
-    let finalText = ''
-    rec.onresult = (e) => {
-      let temp = ''
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i]
-        if (r.isFinal) finalText += r[0].transcript
-        else temp += r[0].transcript
-      }
-      setInterim((finalText + temp).trim())
-    }
-    rec.onerror = (e) => {
-      if (e.error === 'aborted') return
-      setVoiceError(ERROR_MESSAGES[e.error] ?? `음성 인식 오류가 발생했습니다 (${e.error}).`)
-    }
-    rec.onend = () => {
-      recRef.current = null
-      setListening(false)
-      setInterim('')
-      const text = finalText.trim()
-      if (text) finalRef.current(text)
-    }
-    recRef.current = rec
-    try {
-      rec.start()
-      setListening(true)
-    } catch {
-      recRef.current = null
-      setVoiceError('음성 인식을 시작할 수 없습니다. 잠시 후 다시 시도해 주세요.')
-    }
-  }, [Ctor, stopSpeaking])
+  /** Ends conversation mode and releases mic + speaker completely. */
+  const endConversation = useCallback(
+    (notice?: string) => {
+      convoRef.current = false
+      setConvo(false)
+      clearTimer()
+      stopListening()
+      stopSpeaking()
+      silenceRef.current = 0
+      if (notice) setVoiceError(notice)
+    },
+    [stopListening, stopSpeaking],
+  )
 
-  /** Speaks the text in Korean after cancelling any current speech. */
+  const listenRef = useRef<(mode?: 'normal' | 'barge') => boolean>(() => false)
+  const later = (mode: 'normal' | 'barge', ms: number) => {
+    clearTimer()
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      if (convoRef.current) listenRef.current(mode)
+    }, ms)
+  }
+
+  const listen = useCallback(
+    (mode: 'normal' | 'barge' = 'normal'): boolean => {
+      if (!Ctor) {
+        setVoiceError('이 브라우저는 음성 인식을 지원하지 않습니다. PC·Android는 Chrome 또는 Edge, iPhone은 Safari 최신 버전을 사용해 주세요.')
+        return false
+      }
+      if (recRef.current) {
+        if (mode === 'normal' && bargeRef.current) stopListening() // switch watcher -> real listening
+        else return true // already listening (single instance)
+      }
+      clearTimer()
+      if (mode === 'normal') {
+        setVoiceError(null)
+        stopSpeaking() // never listen while JARVIS is talking
+      }
+      const rec = new Ctor()
+      rec.lang = 'ko-KR'
+      rec.interimResults = true
+      rec.continuous = false
+      rec.maxAlternatives = 1
+      let barge = mode === 'barge'
+      let finalText = ''
+      let fatal = false
+      rec.onresult = (e) => {
+        let fin = ''
+        let temp = ''
+        for (let i = 0; i < e.results.length; i++) {
+          const r = e.results[i]
+          if (r.isFinal) fin += r[0].transcript
+          else temp += r[0].transcript
+        }
+        finalText = fin
+        const heard = (fin + temp).trim()
+        if (barge) {
+          if (isEcho(heard, spokenRef.current)) return // JARVIS hearing itself
+          barge = false // the user is talking: interrupt playback and take the input
+          bargeRef.current = false
+          stopSpeaking()
+          setListening(true)
+        }
+        setInterim(heard)
+      }
+      rec.onerror = (e) => {
+        if (e.error === 'aborted') return
+        if (e.error === 'no-speech' && (convoRef.current || barge)) return // handled in onend
+        fatal = e.error !== 'no-speech'
+        if (!barge || fatal) setVoiceError(ERROR_MESSAGES[e.error] ?? `음성 인식 오류가 발생했습니다 (${e.error}).`)
+      }
+      rec.onend = () => {
+        if (recRef.current !== rec) return
+        recRef.current = null
+        bargeRef.current = false
+        setListening(false)
+        setInterim('')
+        if (fatal && convoRef.current) return endConversation()
+        if (barge) {
+          // Watcher ended without a real interruption: keep watching while JARVIS still talks.
+          if (convoRef.current && speakingRef.current) later('barge', 250)
+          return
+        }
+        const text = finalText.trim()
+        if (text) {
+          const last = lastSentRef.current
+          if (norm(last.text) === norm(text) && Date.now() - last.at < DEDUPE_MS) {
+            if (convoRef.current) later('normal', 300) // duplicate recognition: ignore, keep listening
+            return
+          }
+          lastSentRef.current = { text, at: Date.now() }
+          silenceRef.current = 0
+          finalRef.current(text)
+          return
+        }
+        if (convoRef.current) {
+          if (++silenceRef.current >= MAX_SILENCE) endConversation('한동안 말씀이 없어 음성 대화를 종료했습니다.')
+          else later('normal', 300)
+        }
+      }
+      recRef.current = rec
+      bargeRef.current = barge
+      try {
+        rec.start()
+        if (!barge) setListening(true)
+        return true
+      } catch {
+        recRef.current = null
+        bargeRef.current = false
+        if (barge) return false // fall back to listening after speech ends
+        if (convoRef.current) endConversation()
+        setVoiceError('음성 인식을 시작할 수 없습니다. 잠시 후 다시 시도해 주세요.')
+        return false
+      }
+    },
+    [Ctor, stopSpeaking, stopListening, endConversation],
+  )
+  listenRef.current = listen
+  const startListening = useCallback(() => void listen('normal'), [listen])
+
+  /** Speaks the text in Korean after cancelling any current speech. Returns false if nothing is spoken. */
   const speak = useCallback(
-    (text: string) => {
-      if (!ttsSupported || !outputRef.current) return
+    (text: string, opts: { force?: boolean; onDone?: () => void } = {}) => {
+      if (!ttsSupported || !(outputRef.current || opts.force)) return false
       const chunks = speechChunks(text)
-      if (!chunks.length) return
+      if (!chunks.length) return false
       const synth = window.speechSynthesis
+      const id = ++speakIdRef.current // bump first: events of the cancelled speech are then ignored
       synth.cancel()
-      const id = ++speakIdRef.current
+      spokenRef.current = norm(chunks.join(' '))
       const voice = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith('ko'))
+      const done = () => {
+        if (id !== speakIdRef.current) return
+        setSpeaking(false)
+        opts.onDone?.()
+      }
       chunks.forEach((chunk, i) => {
         const u = new SpeechSynthesisUtterance(chunk)
         u.lang = 'ko-KR'
         if (voice) u.voice = voice
         u.rate = 1.05
-        if (i === 0) u.onstart = () => id === speakIdRef.current && setSpeaking(true)
-        if (i === chunks.length - 1) u.onend = () => id === speakIdRef.current && setSpeaking(false)
-        u.onerror = () => id === speakIdRef.current && setSpeaking(false)
+        if (i === 0)
+          u.onstart = () => {
+            if (id !== speakIdRef.current) return
+            setSpeaking(true)
+            // Barge-in: open the mic shortly after JARVIS starts talking.
+            if (convoRef.current && bargeInSupported) later('barge', 400)
+          }
+        if (i === chunks.length - 1) u.onend = done
+        u.onerror = done
         synth.speak(u)
       })
+      return true
     },
-    [ttsSupported],
+    [ttsSupported, bargeInSupported],
   )
+
+  /** Call with each finished AI answer. In conversation mode it is always spoken, then the mic reopens. */
+  const onReply = useCallback(
+    (text: string) => {
+      if (!convoRef.current) return void speak(text)
+      const spoken = speak(text, { force: true, onDone: () => convoRef.current && listenRef.current('normal') })
+      if (!spoken) listen('normal')
+    },
+    [speak, listen],
+  )
+
+  /** Call when an answer failed: in conversation mode, listen again. */
+  const replyFailed = useCallback(() => {
+    if (convoRef.current) later('normal', 600)
+  }, [])
+
+  /** Stops JARVIS talking; in conversation mode the mic opens right away. */
+  const interrupt = useCallback(() => {
+    stopSpeaking()
+    if (convoRef.current) listen('normal')
+  }, [stopSpeaking, listen])
+
+  const startConversation = useCallback(() => {
+    if (!Ctor) return void listen('normal') // shows the unsupported message
+    convoRef.current = true
+    setConvo(true)
+    silenceRef.current = 0
+    // iOS Safari only allows speech that starts from a tap: "unlock" it now with a silent utterance.
+    if (ttsSupported) window.speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(' '), { volume: 0 }))
+    listen('normal')
+  }, [Ctor, ttsSupported, listen])
 
   const toggleOutput = useCallback(() => {
     if (!ttsSupported) {
@@ -177,36 +337,50 @@ export function useVoice(onFinalText: (text: string) => void) {
     setOutputOn((on) => {
       const next = !on
       localStorage.setItem(OUTPUT_KEY, next ? 'on' : 'off')
-      if (!next) stopSpeaking()
+      if (!next && !convoRef.current) stopSpeaking()
       // iOS Safari only allows speech that starts from a tap: "unlock" it now with a silent utterance.
-      else window.speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(' '), { volume: 0 }))
+      else if (next) window.speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(' '), { volume: 0 }))
       return next
     })
   }, [ttsSupported, stopSpeaking])
 
-  /** Stops everything (mic and speech). */
-  const stopAll = useCallback(() => {
-    stopListening()
-    stopSpeaking()
-  }, [stopListening, stopSpeaking])
+  /** Stops everything (mic, speech and conversation mode). */
+  const stopAll = useCallback(() => endConversation(), [endConversation])
 
   useEffect(() => {
     if (ttsSupported) window.speechSynthesis.getVoices() // warm up voice list
+    // Leaving the tab (e.g. phone screen off) ends the conversation so the mic is released.
+    const onHide = () => document.visibilityState === 'hidden' && convoRef.current && endConversation()
+    document.addEventListener('visibilitychange', onHide)
     return () => {
-      recRef.current?.abort()
+      document.removeEventListener('visibilitychange', onHide)
+      convoRef.current = false
+      clearTimer()
+      const rec = recRef.current
+      if (rec) {
+        rec.onresult = rec.onerror = rec.onend = null
+        rec.abort()
+      }
       if (ttsSupported) window.speechSynthesis.cancel()
     }
-  }, [ttsSupported])
+  }, [ttsSupported, endConversation])
 
   return {
     sttSupported,
     ttsSupported,
+    bargeInSupported,
     listening,
     speaking,
     interim,
     voiceError,
     clearVoiceError: () => setVoiceError(null),
     outputOn,
+    convo,
+    startConversation,
+    endConversation: () => endConversation(),
+    onReply,
+    replyFailed,
+    interrupt,
     startListening,
     stopListening,
     speak,
