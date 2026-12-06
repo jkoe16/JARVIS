@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { ChatError, setToken, streamChat, type Message } from './lib/chat'
 import MemoryPanel from './MemoryPanel'
 import { useVoice } from './lib/voice'
+import HoloAvatar from './HoloAvatar'
 
 const PROJECT_KEY = 'jarvis.project'
+const AVATAR_KEY = 'jarvis.avatar'
 
 const SUGGESTIONS = ['오늘 할 일을 정리하는 방법을 알려줘', '이메일 초안 작성을 도와줘', '간단한 업무 보고서 형식을 만들어줘']
 
@@ -66,6 +68,7 @@ export default function App() {
   const [conversationId, setConversationId] = useState<string>(() => crypto.randomUUID())
   const [project, setProject] = useState(() => localStorage.getItem(PROJECT_KEY) ?? '')
   const [panelOpen, setPanelOpen] = useState(false)
+  const [avatarOn, setAvatarOn] = useState(() => localStorage.getItem(AVATAR_KEY) !== 'off')
   const abortRef = useRef<AbortController | null>(null)
   // Voice: a finished utterance is sent like a typed message (latest send via ref).
   const sendRef = useRef<(text: string) => void>(() => {})
@@ -157,6 +160,13 @@ export default function App() {
     setConversationId(crypto.randomUUID())
   }
 
+  function toggleAvatar() {
+    setAvatarOn((on) => {
+      localStorage.setItem(AVATAR_KEY, on ? 'off' : 'on')
+      return !on
+    })
+  }
+
   function changeProject(p: string) {
     setProject(p)
     localStorage.setItem(PROJECT_KEY, p)
@@ -168,6 +178,11 @@ export default function App() {
   return (
     <div className="relative flex h-dvh flex-col">
       <div className="grid-overlay pointer-events-none fixed inset-0" />
+      {avatarOn && !empty && (
+        <div className="pointer-events-none fixed inset-0 z-0 grid place-items-center opacity-20" aria-hidden>
+          <HoloAvatar active={loading || voice.speaking} className="h-[70vmin] w-[70vmin]" />
+        </div>
+      )}
       <MemoryPanel
         open={panelOpen}
         onClose={() => setPanelOpen(false)}
@@ -222,6 +237,19 @@ export default function App() {
             </svg>
           </button>
           <button
+            onClick={toggleAvatar}
+            aria-pressed={avatarOn}
+            aria-label={avatarOn ? '아바타 숨기기' : '아바타 표시'}
+            title={avatarOn ? '아바타 숨기기' : '아바타 표시'}
+            className={`rounded-lg border px-2.5 py-1.5 transition ${avatarOn ? 'border-cyan-300/50 bg-cyan-400/15 text-cyan-100' : 'border-cyan-400/20 text-slate-400 hover:text-cyan-200'}`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M12 3c-4 0-6.5 3-6.5 7 0 3.5 2.5 8 6.5 8s6.5-4.5 6.5-8c0-4-2.5-7-6.5-7z" />
+              <path d="M9 10h.01M15 10h.01M9.5 14h5" />
+              {!avatarOn && <path d="m3 3 18 18" />}
+            </svg>
+          </button>
+          <button
             onClick={() => setPanelOpen(true)}
             className="whitespace-nowrap rounded-lg border border-cyan-400/20 px-2.5 py-1.5 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10 sm:px-3"
           >
@@ -241,9 +269,13 @@ export default function App() {
       <main className="relative z-10 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6">
           {empty ? (
-            <div className="flex flex-col items-center pt-[8vh] text-center">
-              <Orb />
-              <h2 className="mt-8 text-2xl font-light text-slate-100 sm:text-3xl">무엇을 도와드릴까요?</h2>
+            <div className={`flex flex-col items-center text-center ${avatarOn ? 'pt-[2vh]' : 'pt-[8vh]'}`}>
+              {avatarOn ? (
+                <HoloAvatar active={loading || voice.speaking} className="h-60 w-60 sm:h-72 sm:w-72 lg:h-80 lg:w-80" />
+              ) : (
+                <Orb />
+              )}
+              <h2 className={`${avatarOn ? 'mt-2' : 'mt-8'} text-2xl font-light text-slate-100 sm:text-3xl`}>무엇을 도와드릴까요?</h2>
               <p className="mt-2 text-sm text-slate-400">JARVIS가 대기 중입니다.</p>
               <div className="mt-8 grid w-full gap-2 sm:grid-cols-3">
                 {SUGGESTIONS.map((s) => (
