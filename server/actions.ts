@@ -331,7 +331,9 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · 일정 등록은 google-calendar.create_event. 시간을 말하지 않았으면 start에 날짜만 쓴다 (종일). 끝 시간을 말하지 않았으면 end를 비운다 (1시간). 참석자 초대는 하지 않는다.
   · 일정 삭제는 사용자가 "삭제", "지워", "취소"라고 할 때만 google-calendar.delete_event에 query(일정 제목)와 아는 경우 date로 계획한다.
 - [연결 안 된 앱]에 있는 앱이나 기능이 필요한 요청이면 intent "unsupported", message에 "<앱>이 연결되어 있지 않습니다(또는 <기능> 권한이 꺼져 있습니다). 상단 '앱' 버튼에서 연결하세요."
-- 도구에 없는 일(파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
+- 연결된 앱 도구(이름이 "앱.기능" 형태)로 할 수 있는 일이면 그 도구를 쓴다. 인자는 [도구]의 설명을 따르고, 모르는 값(이메일, ID, 채널 등)은 지어내지 말고 intent "clarify"로 묻는다.
+- 삭제·업로드·공유·전송·댓글 같은 위험한 앱 도구는 사용자가 그 동작을 분명히 말했을 때만 쓴다.
+- [도구]에 없는 일(파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
 - 도구 이름과 인자 이름은 [도구]에 적힌 것만 쓴다. 단계는 최대 ${MAX_STEPS}개.
 - 프로젝트 이름은 [프로젝트]에 있는 이름을 그대로 쓴다. 명령에 프로젝트가 없으면 [현재 프로젝트]를 쓴다.
 - 상태 변경의 task는 [작업]에 있는 작업 이름을 그대로 쓴다. 없는 작업을 지어내지 않는다.
@@ -591,9 +593,13 @@ export function createActions(opts: {
       const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: `일정을 삭제할 수 없습니다. ${why}` })
       return { kind: 'run', run }
     }
-    // Calendar deletion is planned with the calendar's delete tool (screen-button approval); other deletions stay blocked.
-    if (BLOCKED.test(command) && !calDelete) {
-      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: '이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경과 연결된 앱의 기능(예: Gmail 조회·초안·승인 후 발송)입니다. (삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)' })
+    // Deleting/sending/uploading is planned only with a named, connected app's dangerous tool (screen-button approval);
+    // everything else that matches BLOCKED stays refused.
+    const named = connectors ? connectors.select(userId, command).filter((s) => connectorModes.includes(s.mode)) : []
+    const appDanger = named.some((s) => tools.planner.some((t) => t.risk === 'dangerous' && t.name.startsWith(`${s.id}.`)))
+    if (BLOCKED.test(command) && !calDelete && !appDanger) {
+      const hint = named[0] ? ` ${named[0].name}에서 하려면 상단 '앱' 버튼에서 연결하고 '발송·삭제' 권한을 켜세요.` : ''
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: `이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경과 연결된 앱의 기능(예: Gmail 조회·초안·승인 후 발송)입니다. (삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)${hint}` })
       return { kind: 'run', run }
     }
     if (MAIL_SEND.test(command) && !tools.planner.some((t) => t.name.endsWith('.send_mail'))) {

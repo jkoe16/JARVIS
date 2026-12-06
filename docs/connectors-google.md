@@ -53,6 +53,14 @@ powershell -ExecutionPolicy Bypass -File scripts\gmail-test.ps1
 삭제는 화면 버튼 승인 후에만 실행되고, 제목이 맞는 다가오는 일정이 정확히 1개일 때만 지웁니다(0개·여러 개면 삭제하지 않음).
 시간은 한국 시간(Asia/Seoul) 기준입니다.
 
+## 8. 다른 Google 앱 (같은 프로젝트, 추가 환경변수 없음)
+각 앱마다 **API 및 서비스 → 라이브러리**에서 API를 **사용**으로 바꾸고, **OAuth 동의 화면 → 데이터 액세스**에 범위를 추가하세요. 모두 무료입니다.
+JARVIS에서 앱을 연결하거나 권한을 켤 때마다 Google 승인 화면이 한 번 나오며, 이전에 승인한 권한은 유지됩니다.
+
+| 앱 | 사용할 API | 범위 (조회 / 작성 / 발송·삭제) | 참고 |
+|---|---|---|---|
+| Google Drive | Google Drive API | `drive.metadata.readonly` / - / `drive.file` | 조회는 이름·링크만. 업로드·휴지통 이동·공유는 JARVIS가 만든 파일에만, 승인 후 실행 |
+
 ## API (서버, `x-access-token` 필요)
 - `GET /api/connectors/status` – Google 설정 여부, 토큰 저장 방식
 - `POST /api/connectors/gmail/connect` `{ "scopes": ["read"] }` – 로그인 필요 시 `{ ok:false, code:"auth_required", authUrl }`

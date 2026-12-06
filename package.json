@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "dev:server": "tsc -p tsconfig.server.json && node server-dist/index.js",
     "start": "node server-dist/index.js",
-    "test:connectors": "tsc -p tsconfig.server.json && node --test server-dist/connectors/connectors.test.js server-dist/connectors/google/gmail.test.js server-dist/connectors/google/gmail-actions.test.js server-dist/connectors/google/calendar.test.js"
+    "test:connectors": "tsc -p tsconfig.server.json && node --test server-dist/connectors/connectors.test.js server-dist/connectors/google/gmail.test.js server-dist/connectors/google/gmail-actions.test.js server-dist/connectors/google/calendar.test.js server-dist/connectors/google/drive.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
