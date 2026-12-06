@@ -17,9 +17,17 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 
 // API keys are read from the server environment only; never sent to the browser.
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || ''
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
+// Candidate models, tried in order when one is not found (404). Override with a comma-separated env var.
+const models = (env: string | undefined, defaults: string[]) =>
+  env ? env.split(',').map((m) => m.trim()).filter(Boolean) : defaults
+const GEMINI_MODELS = models(process.env.GEMINI_MODEL, [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash-lite',
+])
 const GROQ_API_KEY = process.env.GROQ_API_KEY || ''
-const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b'
+const GROQ_MODELS = models(process.env.GROQ_MODEL, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'])
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000
 
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null
@@ -47,10 +55,27 @@ function finishNotice(emit: Emit, reason: string | undefined) {
   else if (reason === 'MAX_TOKENS' || reason === 'length') emit({ type: 'notice', text: '답변이 길어 중간에 잘렸습니다.' })
 }
 
-async function runGemini(messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
+/** Runs `fn` with the first model that exists; remembers which one worked. */
+function withModels(list: string[], fn: (model: string, messages: ChatMessage[], emit: Emit, signal: AbortSignal) => Promise<void>) {
+  let start = 0
+  return async (messages: ChatMessage[], emit: Emit, signal: AbortSignal) => {
+    for (let i = start; i < list.length; i++) {
+      try {
+        await fn(list[i], messages, emit, signal)
+        start = i
+        return
+      } catch (err) {
+        if (!(err instanceof ProviderError && err.status === 404) || i === list.length - 1) throw err
+        console.warn(`[model] ${list[i]} not found, trying ${list[i + 1]}`)
+      }
+    }
+  }
+}
+
+async function runGemini(model: string, messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
   try {
     const stream = await gemini!.models.generateContentStream({
-      model: GEMINI_MODEL,
+      model,
       contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
       config: { systemInstruction: SYSTEM_PROMPT, abortSignal: signal },
     })
@@ -66,12 +91,12 @@ async function runGemini(messages: ChatMessage[], emit: Emit, signal: AbortSigna
   }
 }
 
-async function runGroq(messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
+async function runGroq(model: string, messages: ChatMessage[], emit: Emit, signal: AbortSignal) {
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: GROQ_MODEL,
+      model,
       stream: true,
       messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
     }),
@@ -99,8 +124,8 @@ async function runGroq(messages: ChatMessage[], emit: Emit, signal: AbortSignal)
 }
 
 const providers: Provider[] = [
-  { name: 'gemini', enabled: Boolean(GEMINI_API_KEY), blockedUntil: 0, run: runGemini },
-  { name: 'groq', enabled: Boolean(GROQ_API_KEY), blockedUntil: 0, run: runGroq },
+  { name: 'gemini', enabled: Boolean(GEMINI_API_KEY), blockedUntil: 0, run: withModels(GEMINI_MODELS, runGemini) },
+  { name: 'groq', enabled: Boolean(GROQ_API_KEY), blockedUntil: 0, run: withModels(GROQ_MODELS, runGroq) },
 ]
 
 
@@ -182,7 +207,7 @@ app.post('/api/chat', async (req, res) => {
       console.error(`[chat:${p.name}]`, err instanceof ProviderError ? `${err.status} ${err.message.slice(0, 300)}` : err)
       lastErr = err
       if (err instanceof ProviderError && err.status === 429) p.blockedUntil = Date.now() + QUOTA_COOLDOWN_MS
-      const retryable = !(err instanceof ProviderError) || err.status === 429 || err.status >= 500
+      const retryable = !(err instanceof ProviderError) || err.status === 404 || err.status === 429 || err.status >= 500
       if (sentText || !retryable) break
     }
   }
