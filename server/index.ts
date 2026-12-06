@@ -20,7 +20,9 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 - 정중하고 간결하게, 핵심부터 답한다.
 - 모르는 것은 추측하지 말고 모른다고 말한다.
 - 너는 대화와 기억만 할 수 있다. 일정 등록, 파일 수정, 외부 전송 같은 실제 작업은 실행할 수 없으므로 실행했다고 말하지 않는다.
-- 아래에 [기억] 섹션이 있으면 이전 대화에서 저장된 사용자 정보다. 질문과 관련 있을 때만 자연스럽게 활용한다.
+- 아래의 [기억], [이전 작업 맥락], [관련 과거 대화]는 저장된 과거 정보다. 지금 질문과 관련 있을 때만 자연스럽게 활용하고, 관련 없으면 언급하지 않는다.
+- 사용자의 개인 정보, 과거 대화, 프로젝트 진행 상황이 위 정보에 없으면 추측하거나 지어내지 말고 "기억에 없다"고 말한다.
+- 기억끼리 내용이 다르면 날짜가 최신인 것을 따르고, 중요한 내용이면 사용자에게 확인한다.
 - 사용자가 무언가를 기억하거나 잊어 달라고 하면, 대화가 끝난 뒤 자동으로 반영된다고 짧게 답한다.`
 
 
@@ -289,7 +291,7 @@ app.post('/api/chat', async (req, res) => {
   })
 
   // Same memories go to whichever AI answers, so switching AI keeps the context.
-  const ctx = await memory.contextFor(userId, project, userText)
+  const ctx = await memory.contextFor(userId, project, userText, { conversationId, isNewConversation: result.length === 1 })
   if (ctx.notice) emit({ type: 'notice', text: ctx.notice })
   const system = ctx.text ? `${SYSTEM_PROMPT}\n\n${ctx.text}` : SYSTEM_PROMPT
 

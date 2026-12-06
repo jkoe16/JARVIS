@@ -115,8 +115,12 @@ export function supabaseStore(db: SupabaseClient): Store {
 }
 
 const CONTEXT_CHARS = 1500
-// Same type and this similar = the same memory (e.g. "이름은 민수" -> "이름은 김민수").
+// Same type and this similar = the same topic (e.g. "이름은 민수" vs "이름은 김민수").
 const DUPLICATE_SCORE = 0.65
+// Same type and this similar = the same memory; nothing new to store.
+const SAME_SCORE = 0.9
+// Same type and this similar, and the user said it changed = replace it.
+const CORRECTION_SCORE = 0.4
 const RELATED_SCORE = 0.15
 
 const EXTRACT_PROMPT = `너는 개인 비서의 기억 관리자다. 사용자와 비서의 최근 대화 한 턴과, 이미 저장된 관련 기억 목록을 보고 장기 기억 변경 사항을 JSON으로만 출력한다.
@@ -141,6 +145,28 @@ type Op =
   | { op: 'add'; type: MemoryType; content: string; importance: number }
   | { op: 'update'; id: string; content: string; importance?: number }
   | { op: 'delete'; id: string }
+
+type Intent = { remember: boolean; forget: boolean; correction: boolean }
+
+/** What the user explicitly asked for in this message. */
+export function detectIntent(text: string): Intent {
+  return {
+    remember: /기억해|기억해\s*줘|기억하고|저장해|remember/i.test(text),
+    forget: /잊어|잊어버려|삭제해|지워|기억\s*(하지\s*마|삭제)|forget/i.test(text),
+    correction: /바뀌었|바꿨|변경|정정|수정해|이제는|이젠|아니고|아니라|틀렸|잘못\s*(알|기억)|update|changed/i.test(text),
+  }
+}
+
+/** Key words of a question for message search (2+ chars, common Korean particles removed). */
+export function keywords(text: string): string[] {
+  const stop = new Set(['그리고', '그런데', '어떻게', '뭐야', '뭐였지', '알려줘', '해줘', '있어', '했지', '무엇', '이거', '저거', '그거', '우리', '내가', '나는', '저는'])
+  const words = text
+    .toLowerCase()
+    .split(/[^0-9a-z가-힣]+/)
+    .map((w) => w.replace(/(에서|으로|이랑|하고|까지|부터|이야|이에요|예요|은|는|이|가|을|를|에|로|와|과|도|의|야|요)$/, ''))
+    .filter((w) => w.length >= 2 && !stop.has(w))
+  return [...new Set(words)].sort((a, b) => b.length - a.length)
+}
 
 function clampImportance(n: unknown) {
   const v = Math.round(Number(n))
@@ -217,30 +243,94 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
     console.error('[memory]', lastError)
   }
 
-  /** Relevant memories as a system-prompt section. Never throws: chat must work without memory. */
-  async function contextFor(userId: string, project: string, query: string): Promise<{ text: string; notice?: string }> {
-    if (!store) return { text: '' }
+  /**
+   * Builds the memory section for the AI request (same text for Groq and Gemini):
+   * relevant memories, related past messages, and the latest work in the current project.
+   * Low-relevance items are left out. Never throws: chat must work without memory.
+   */
+  async function contextFor(
+    userId: string,
+    project: string,
+    query: string,
+    opts: { conversationId?: string; isNewConversation?: boolean } = {},
+  ): Promise<{ text: string; notice?: string; used: number }> {
+    if (!store) return { text: '', used: 0 }
     try {
-      const [all, related] = await Promise.all([store.listMemories(userId, project), store.searchMemories(userId, query, project, 8)])
-      // Always: profile/preferences (most important first). Plus: memories related to this message.
-      const picked = new Map<string, { content: string; project: string }>()
-      for (const m of related) if (m.score >= RELATED_SCORE) picked.set(m.id, m)
-      for (const m of all) if (m.type === 'profile' || m.type === 'preference' || m.importance >= 5) picked.set(m.id, m)
-      if (project) for (const m of all) if (m.project === project) picked.set(m.id, m)
-      const lines: string[] = []
-      let size = 0
-      for (const m of picked.values()) {
-        const line = `- ${m.project ? `[${m.project}] ` : ''}${m.content}`
-        if (size + line.length > CONTEXT_CHARS) break
-        lines.push(line)
-        size += line.length
+      const [all, related, pastHits, recentConvs] = await Promise.all([
+        store.listMemories(userId, project),
+        store.searchMemories(userId, query, project, 10),
+        searchPastMessages(userId, query, opts.conversationId),
+        project && opts.isNewConversation ? store.listConversations(userId, project) : Promise.resolve([]),
+      ])
+      const byId = new Map(all.map((m) => [m.id, m]))
+
+      // 1) Memories: related to the question (score), core profile (few, most important),
+      //    and this project's notes. Unrelated low-importance memories are not sent.
+      const picked = new Map<string, Memory>()
+      for (const r of related) if (r.score >= RELATED_SCORE && byId.has(r.id)) picked.set(r.id, byId.get(r.id)!)
+      for (const m of all.filter((m) => m.type === 'profile' || (m.type === 'preference' && m.importance >= 4)).slice(0, 6)) picked.set(m.id, m)
+      if (project) for (const m of all.filter((m) => m.project === project).slice(0, 8)) picked.set(m.id, m)
+      // Newest first, so if two memories conflict the AI sees the latest one first.
+      const memLines = [...picked.values()]
+        .sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? ''))
+        .map((m) => `- (${(m.updated_at ?? '').slice(0, 10) || '날짜 미상'}) ${m.project ? `[${m.project}] ` : ''}${m.content}`)
+
+      // 2) Related past conversation snippets (other conversations only).
+      const pastLines = pastHits.map((h) => `- (${String(h.created_at ?? '').slice(0, 10)}, ${h.title || '대화'}) ${h.role === 'user' ? '사용자' : 'JARVIS'}: ${h.content.slice(0, 160)}`)
+
+      // 3) Project work restore: last exchange of the most recent other conversation in this project.
+      const workLines: string[] = []
+      const prev = recentConvs.find((c) => c.id !== opts.conversationId)
+      if (prev) {
+        const msgs = (await store.getMessages(userId, prev.id)).slice(-4)
+        workLines.push(`(${String(prev.updated_at ?? '').slice(0, 10)}, ${prev.title || '대화'})`)
+        for (const m of msgs) workLines.push(`- ${m.role === 'user' ? '사용자' : 'JARVIS'}: ${m.content.slice(0, 200)}`)
       }
+
+      const sections: string[] = []
+      let size = 0
+      const add = (title: string, lines: string[], budget: number) => {
+        const kept: string[] = []
+        let used = 0
+        for (const l of lines) {
+          if (used + l.length > budget || size + l.length > CONTEXT_CHARS) break
+          kept.push(l)
+          used += l.length
+          size += l.length
+        }
+        if (kept.length) sections.push(`${title}\n${kept.join('\n')}`)
+        return kept.length
+      }
+      const used =
+        add('[기억] 사용자에 대해 저장된 정보 (날짜가 최신인 것이 우선)', memLines, 1400) +
+        add(`[이전 작업 맥락]${project ? ` 프로젝트: ${project}` : ''}`, workLines, 700) +
+        add('[관련 과거 대화]', pastLines, 600)
+
       const notice = quotaExceeded ? 'Supabase 무료 사용량을 초과해 새 기억을 저장하지 못하고 있습니다. Supabase 대시보드를 확인하세요.' : undefined
-      return { text: lines.length ? `[기억]${project ? ` 현재 프로젝트: ${project}` : ''}\n${lines.join('\n')}` : '', notice }
+      const header = project ? `현재 프로젝트: ${project}\n` : ''
+      return { text: sections.length ? header + sections.join('\n\n') : '', notice, used }
     } catch (err) {
       recordError('context', err)
-      return { text: '' }
+      return { text: '', used: 0 }
     }
+  }
+
+  /** Searches past messages by the question's key words (other conversations only). */
+  async function searchPastMessages(userId: string, query: string, currentConv?: string) {
+    const words = keywords(query).slice(0, 3)
+    if (!words.length) return []
+    const results = await Promise.all(words.map((w) => store!.searchMessages(userId, w.replace(/[%_\\]/g, (c) => `\\${c}`))))
+    const seen = new Set<string>()
+    const hits: Awaited<ReturnType<Store['searchMessages']>> = []
+    for (const h of results.flat()) {
+      const k = `${h.conversation_id}:${h.content}`
+      if (h.conversation_id === currentConv || seen.has(k)) continue
+      seen.add(k)
+      hits.push(h)
+    }
+    // Messages matching more key words first.
+    const score = (c: string) => words.filter((w) => c.includes(w)).length
+    return hits.sort((a, b) => score(b.content) - score(a.content)).slice(0, 4)
   }
 
   /** Saves the turn (only the two new messages) and applies extracted memory changes. Never throws. */
@@ -266,8 +356,8 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
         `[기존 관련 기억]\n${relatedText}\n\n[사용자]\n${t.userText.slice(0, 3000)}\n\n[비서]\n${t.reply.slice(0, 1500)}`,
       )
       const ops = parseOps(raw, new Set(related.map((m) => m.id)))
-      const explicit = /기억해|기억해줘|기억하고|remember/i.test(t.userText)
-      for (const op of ops) await applyOp(t.userId, t.project, convId, op, explicit)
+      const intent = detectIntent(t.userText)
+      for (const op of ops) await applyOp(t.userId, t.project, convId, op, intent)
       if (ops.length) console.log(`[memory] ${t.userId}: ${ops.map((o) => o.op).join(', ')}`)
       quotaExceeded = false
     } catch (err) {
@@ -275,18 +365,39 @@ export function createMemory(generateJson: (system: string, user: string) => Pro
     }
   }
 
-  async function applyOp(userId: string, project: string, convId: string | null, op: Op, explicit: boolean) {
+  async function applyOp(userId: string, project: string, convId: string | null, op: Op, intent: Intent) {
     if (!store) return
-    if (op.op === 'delete') return store.deleteMemory(userId, op.id)
-    if (op.op === 'update') return store.updateMemory(userId, op.id, { content: op.content, ...(op.importance ? { importance: op.importance } : {}) })
-    // Duplicate check: very similar memory already exists -> update it instead of adding a new one.
-    const candidates = await store.searchMemories(userId, op.content, project, 3)
-    const top = candidates.find((m) => m.type === op.type && m.score >= DUPLICATE_SCORE)
-    if (top) {
-      if (top.content !== op.content || top.importance < op.importance)
-        await store.updateMemory(userId, top.id, { content: op.content, importance: Math.max(top.importance, op.importance) })
+    // Existing memories are never deleted or overwritten unless the user clearly asked for it.
+    if (op.op === 'delete') {
+      if (intent.forget) await store.deleteMemory(userId, op.id)
       return
     }
+    if (op.op === 'update') {
+      if (intent.correction) await store.updateMemory(userId, op.id, { content: op.content, ...(op.importance ? { importance: op.importance } : {}) })
+      else await addNew(userId, project, convId, { op: 'add', type: 'fact', content: op.content, importance: op.importance ?? 3 }, intent)
+      return
+    }
+    const candidates = await store.searchMemories(userId, op.content, project, 3)
+    // Same meaning already stored: keep it (only raise importance).
+    const same = candidates.find((m) => m.type === op.type && m.score >= SAME_SCORE)
+    if (same) {
+      if (same.importance < op.importance) await store.updateMemory(userId, same.id, { importance: op.importance })
+      return
+    }
+    // Similar but different (e.g. a changed fact): replace only if the user said it changed.
+    // When the user says something changed, a looser match on the same type is enough.
+    const similar = candidates.find((m) => m.type === op.type && m.score >= (intent.correction ? CORRECTION_SCORE : DUPLICATE_SCORE))
+    if (similar && intent.correction) {
+      await store.updateMemory(userId, similar.id, { content: op.content, importance: Math.max(similar.importance, op.importance) })
+      return
+    }
+    // Otherwise keep both; the newer one wins at read time (sorted by date).
+    await addNew(userId, project, convId, op, intent)
+  }
+
+  async function addNew(userId: string, project: string, convId: string | null, op: Extract<Op, { op: 'add' }>, intent: Intent) {
+    if (!store) return
+    const explicit = intent.remember
     const memProject = op.type === 'profile' || op.type === 'preference' ? '' : project
     try {
       await store.addMemory(userId, {
