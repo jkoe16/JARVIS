@@ -4,7 +4,7 @@ import express from 'express'
 import { ApiError, GoogleGenAI } from '@google/genai'
 
 const PORT = Number(process.env.PORT) || 3001
-const MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest'
+const MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
 const ACCESS_TOKEN = process.env.APP_ACCESS_TOKEN || ''
 const MAX_MESSAGES = 40
 const MAX_CHARS = 8000
