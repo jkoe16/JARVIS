@@ -5,8 +5,12 @@ import { ApiError, GoogleGenAI } from '@google/genai'
 
 const PORT = Number(process.env.PORT) || 3001
 const ACCESS_TOKEN = process.env.APP_ACCESS_TOKEN || ''
-const MAX_MESSAGES = 40
+const MAX_MESSAGES = 200
 const MAX_CHARS = 8000
+// History sent to the AI is trimmed to the most recent messages within this budget,
+// so long conversations stay under the free tiers' token-per-minute limits.
+const MAX_CONTEXT_CHARS = 6000
+const FIRST_TOKEN_TIMEOUT_MS = 20_000
 
 const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 - 기본적으로 한국어로, 사용자가 다른 언어를 쓰면 그 언어로 답한다.
@@ -17,17 +21,11 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 
 // API keys are read from the server environment only; never sent to the browser.
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || ''
-// Candidate models, tried in order when one is not found (404). Override with a comma-separated env var.
-const models = (env: string | undefined, defaults: string[]) =>
-  env ? env.split(',').map((m) => m.trim()).filter(Boolean) : defaults
-const GEMINI_MODELS = models(process.env.GEMINI_MODEL, [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-2.5-flash-lite',
-])
+// Free-tier models only, tried in order when one is not found (404).
+// Fixed in code on purpose: no env override, so a paid model can never be selected.
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite']
 const GROQ_API_KEY = process.env.GROQ_API_KEY || ''
-const GROQ_MODELS = models(process.env.GROQ_MODEL, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'])
+const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000
 
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null
@@ -124,8 +122,8 @@ async function runGroq(model: string, messages: ChatMessage[], emit: Emit, signa
 }
 
 const providers: Provider[] = [
-  { name: 'gemini', enabled: Boolean(GEMINI_API_KEY), blockedUntil: 0, run: withModels(GEMINI_MODELS, runGemini) },
   { name: 'groq', enabled: Boolean(GROQ_API_KEY), blockedUntil: 0, run: withModels(GROQ_MODELS, runGroq) },
+  { name: 'gemini', enabled: Boolean(GEMINI_API_KEY), blockedUntil: 0, run: withModels(GEMINI_MODELS, runGemini) },
 ]
 
 
@@ -138,7 +136,7 @@ type ChatMessage = { role: 'user' | 'assistant'; content: string }
 function validate(body: unknown): ChatMessage[] | string {
   const messages = (body as { messages?: unknown })?.messages
   if (!Array.isArray(messages) || messages.length === 0) return '메시지가 없습니다.'
-  if (messages.length > MAX_MESSAGES) return `대화가 너무 깁니다 (최대 ${MAX_MESSAGES}개).`
+  if (messages.length > MAX_MESSAGES) return `대화가 너무 깁니다 (최대 ${MAX_MESSAGES}개). 새 대화를 시작하세요.`
   for (const m of messages) {
     if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string')
       return '잘못된 메시지 형식입니다.'
@@ -146,7 +144,20 @@ function validate(body: unknown): ChatMessage[] | string {
     if (m.content.length > MAX_CHARS) return `메시지가 너무 깁니다 (최대 ${MAX_CHARS}자).`
   }
   if (messages[messages.length - 1].role !== 'user') return '마지막 메시지는 사용자 메시지여야 합니다.'
-  return messages.map((m: ChatMessage) => ({ role: m.role, content: m.content }))
+  return trimHistory(messages.map((m: ChatMessage) => ({ role: m.role, content: m.content })))
+}
+
+/** Keeps the newest messages within MAX_CONTEXT_CHARS; always starts with a user message. */
+function trimHistory(messages: ChatMessage[]): ChatMessage[] {
+  let total = 0
+  let start = messages.length - 1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    total += messages[i].content.length
+    if (total > MAX_CONTEXT_CHARS && i < messages.length - 1) break
+    start = i
+  }
+  while (start < messages.length - 1 && messages[start].role !== 'user') start++
+  return messages.slice(start)
 }
 
 app.use('/api', (req, res, next) => {
@@ -159,7 +170,14 @@ app.use('/api', (req, res, next) => {
 
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, providers: providers.filter((p) => p.enabled).map((p) => p.name) })
+  const now = Date.now()
+  res.json({
+    ok: true,
+    providers: providers.map((p) => ({
+      name: p.name,
+      status: !p.enabled ? 'disabled' : p.blockedUntil > now ? 'quota_cooldown' : 'ready',
+    })),
+  })
 })
 
 app.post('/api/chat', async (req, res) => {
@@ -170,7 +188,7 @@ app.post('/api/chat', async (req, res) => {
   }
   const active = providers.filter((p) => p.enabled)
   if (active.length === 0) {
-    res.status(500).json({ error: '서버에 AI API 키(GEMINI_API_KEY 또는 GROQ_API_KEY)가 설정되지 않았습니다.' })
+    res.status(500).json({ error: '사용 가능한 AI가 없습니다. Render 환경변수(GROQ_API_KEY, GEMINI_API_KEY)를 확인하세요.' })
     return
   }
 
@@ -197,28 +215,55 @@ app.post('/api/chat', async (req, res) => {
   const order = [...active.filter((p) => p.blockedUntil <= now), ...active.filter((p) => p.blockedUntil > now)]
   let lastErr: unknown
   for (const p of order) {
+    if (!p.enabled) continue
+    // Per-provider signal: aborted by the client disconnecting or by no first token in time.
+    const attempt = new AbortController()
+    const onClientAbort = () => attempt.abort()
+    controller.signal.addEventListener('abort', onClientAbort)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      attempt.abort()
+    }, FIRST_TOKEN_TIMEOUT_MS)
+    const emitAndClear: Emit = (data) => {
+      clearTimeout(timer)
+      emit(data)
+    }
     try {
-      await p.run(result, emit, controller.signal)
+      await p.run(result, emitAndClear, attempt.signal)
       emit({ type: 'done' })
       res.end()
       return
-    } catch (err) {
+    } catch (rawErr) {
       if (controller.signal.aborted) return
+      const err = timedOut ? new ProviderError(504, 'first token timeout') : rawErr
       console.error(`[chat:${p.name}]`, err instanceof ProviderError ? `${err.status} ${err.message.slice(0, 300)}` : err)
       lastErr = err
+      if (err instanceof ProviderError && isAuthError(err)) {
+        // Wrong key or settings: disable instead of retrying on every request.
+        p.enabled = false
+        console.error(`[chat:${p.name}] disabled: check the API key in the environment variables`)
+      }
       if (err instanceof ProviderError && err.status === 429) p.blockedUntil = Date.now() + QUOTA_COOLDOWN_MS
-      const retryable = !(err instanceof ProviderError) || err.status === 404 || err.status === 429 || err.status >= 500
-      if (sentText || !retryable) break
+      if (sentText) break
+    } finally {
+      clearTimeout(timer)
+      controller.signal.removeEventListener('abort', onClientAbort)
     }
   }
   emit({ type: 'error', error: describeError(lastErr) })
   res.end()
 })
 
+function isAuthError(err: ProviderError) {
+  return err.status === 401 || err.status === 403 || (err.status === 400 && /api[ _-]?key/i.test(err.message))
+}
+
 function describeError(err: unknown): string {
   if (err instanceof ProviderError) {
-    if (err.status === 400 || err.status === 401 || err.status === 403) return 'API 키가 올바르지 않거나 요청을 처리할 수 없습니다.'
-    if (err.status === 429) return '무료 사용량을 모두 썼습니다. 잠시 후 다시 시도하세요.'
+    if (isAuthError(err)) return 'API 키가 올바르지 않습니다. Render 환경변수를 확인하세요.'
+    if (err.status === 429) return '모든 무료 AI의 사용량을 다 썼습니다. 잠시 후 다시 시도하세요.'
+    if (err.status === 504) return 'AI 응답이 너무 늦습니다. 잠시 후 다시 시도하세요.'
     return `AI 서버 오류가 발생했습니다 (${err.status}).`
   }
   if (err instanceof TypeError) return 'AI 서버에 연결할 수 없습니다.'

@@ -3,7 +3,7 @@
 개인 AI 비서 웹앱 (1단계: 텍스트 대화).
 
 - 프론트엔드: React + Vite + TypeScript + Tailwind CSS (`src/`)
-- 서버: Node.js + Express + Google Gemini 무료 등급 + 한도 초과 시 Groq 자동 전환 (`server/`), API 키는 서버 환경변수로만 관리
+- 서버: Node.js + Express + 무료 AI 자동 전환: 1순위 Groq → 2순위 Gemini (무료 모델만 사용) (`server/`), API 키는 서버 환경변수로만 관리
 
 ## 로컬 실행
 
