@@ -171,9 +171,14 @@ function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(start)
 }
 
-/** Stable per-token user id, so each token's data stays separate. No tokens configured = single 'default' user. */
+/**
+ * Stable per-token user id, so each token's data stays separate.
+ * No tokens configured = single 'default' user. The FIRST token is also the 'default' user, so adding
+ * a token later keeps the memories saved before any token was set; other tokens get their own id.
+ */
 function userIdFor(token: string) {
-  return ACCESS_TOKENS.length ? 'u_' + createHash('sha256').update(token).digest('hex').slice(0, 24) : 'default'
+  if (!ACCESS_TOKENS.length || token === ACCESS_TOKENS[0]) return 'default'
+  return 'u_' + createHash('sha256').update(token).digest('hex').slice(0, 24)
 }
 
 app.use('/api', (req, res, next) => {
