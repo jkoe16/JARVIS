@@ -64,9 +64,9 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const actionsApi = {
-  plan: (command: string, project: string, signal?: AbortSignal) =>
-    api<{ kind: 'none' } | { kind: 'run'; run: ActionRun; persistent: boolean }>('/actions/plan', { method: 'POST', body: JSON.stringify({ command, project }), signal }),
-  approve: (id: string) => api<{ run: ActionRun }>(`/actions/${id}/approve`, { method: 'POST' }),
+  plan: (command: string, project: string, signal?: AbortSignal, recent: string[] = []) =>
+    api<{ kind: 'none' } | { kind: 'run'; run: ActionRun; persistent: boolean }>('/actions/plan', { method: 'POST', body: JSON.stringify({ command, project, recent }), signal }),
+  approve: (id: string, via: 'button' | 'voice' = 'button') => api<{ run: ActionRun }>(`/actions/${id}/approve`, { method: 'POST', body: JSON.stringify({ via }) }),
   cancel: (id: string) => api<{ run: ActionRun }>(`/actions/${id}/cancel`, { method: 'POST' }),
   list: () => api<{ runs: ActionRun[]; persistent: boolean }>('/actions'),
 }
@@ -75,4 +75,32 @@ export const actionsApi = {
 export function runText(run: ActionRun): string {
   if (run.status === 'pending') return [run.report, ...run.steps.map((s) => `· ${s.description}${s.note ? ` (${s.note})` : ''}`)].join('\n')
   return run.report || RUN_STATUS_KO[run.status]
+}
+
+const APPROVE = new Set(['실행', '실행해', '실행해줘', '실행해주세요', '실행할게', '승인', '승인해', '승인할게', '승인합니다', '진행', '진행해', '진행해줘', '응실행', '네실행', '예실행', '그래실행', '좋아실행해'])
+const CANCEL = new Set(['취소', '취소해', '취소해줘', '취소할게', '아니', '아니야', '아니요', '아뇨', '하지마', '하지마세요', '그만', '됐어'])
+
+/** Voice approval words. Only an exact short phrase counts, never a sentence that merely contains "실행". */
+export function matchApproval(text: string): 'approve' | 'cancel' | null {
+  const t = text.replace(/^(자비스|jarvis)(야|아)?/i, '').replace(/[\s.,!?~]/g, '')
+  if (APPROVE.has(t)) return 'approve'
+  if (CANCEL.has(t)) return 'cancel'
+  return null
+}
+
+/** Short spoken version of a run: no symbols, at most 3 list items. */
+export function spokenSummary(run: ActionRun): string {
+  const clean = (x: string) => x.replace(/[✓✗–·\[\]]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (run.status === 'pending') {
+    const dangerous = run.steps.some((s) => s.risk === 'dangerous')
+    const what = run.steps.length === 1 ? clean(run.steps[0].description) : `작업 ${run.steps.length}개`
+    return dangerous
+      ? `${what}. 위험한 작업이라 화면의 실행 버튼으로만 승인할 수 있어요.`
+      : `${what}. 실행할까요? 실행 또는 취소라고 말씀하시거나 버튼을 눌러 주세요.`
+  }
+  const lines = run.report.split('\n').filter((l) => !l.startsWith('승인 방식'))
+  const head = clean(lines[0] ?? '')
+  const items = run.steps.flatMap((s) => (s.result?.summary ?? '').split('\n')).map(clean).filter(Boolean)
+  const body = items.length > 3 ? `${items.slice(0, 3).join('. ')}. 외 ${items.length - 3}개` : items.join('. ')
+  return [head, body].filter(Boolean).join('. ') || RUN_STATUS_KO[run.status]
 }

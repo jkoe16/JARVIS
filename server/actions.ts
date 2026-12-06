@@ -46,6 +46,7 @@ export type Run = {
 
 const PENDING_TTL_MS = 10 * 60 * 1000 // an unapproved plan expires (the data may have changed)
 const MAX_STEPS = 5
+const VOICE_APPROVAL_MS = 60 * 1000
 const TASK_STATUS_KO: Record<TaskStatus, string> = { todo: '할 일', doing: '진행 중', done: '완료', on_hold: '보류' }
 const PROJECT_STATUS_KO: Record<string, string> = { active: '진행 중', on_hold: '보류', done: '완료' }
 const STATUS_ALIASES: Record<string, TaskStatus> = {
@@ -213,7 +214,8 @@ export const TOOLS: Tool[] = [
 const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]))
 
 /** Things JARVIS must not do (or not without a dedicated, approved tool). Requests for them are refused. */
-const BLOCKED = /(메일|이메일|문자|카톡|메시지).{0,10}(보내|전송|발송)|삭제|지워|포맷|송금|결제|이체|업로드|외부.{0,4}(전송|공유)|(코드|명령어|스크립트|프로그램).{0,6}(실행|돌려)|파일.{0,6}(열|만들|수정|옮기|복사)|컴퓨터.{0,6}(꺼|종료|재시작|제어)/
+// Only requests ("삭제해줘"), not task names that contain the word ("결제 기능", "삭제 버튼").
+const BLOCKED = /((메일|이메일|문자|카톡|메시지).{0,10}(보내|전송|발송)|삭제|지워|포맷|송금|결제|이체|업로드|외부.{0,4}(전송|공유)|(코드|명령어|스크립트|프로그램).{0,6}(실행|돌려)|파일.{0,6}(열어|만들어|수정해|옮겨|복사해)|컴퓨터.{0,6}(꺼|종료|재시작|제어))\s?(해|줘|주세요|하세요|해라|하자|할래|$)/
 
 export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 명령을 보고 아래 [도구]만으로 실행 계획을 JSON으로 만든다.
 출력 형식 (JSON 하나만):
@@ -228,7 +230,14 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 - 도구 이름과 인자 이름은 [도구]에 적힌 것만 쓴다. 단계는 최대 ${MAX_STEPS}개.
 - 프로젝트 이름은 [프로젝트]에 있는 이름을 그대로 쓴다. 명령에 프로젝트가 없으면 [현재 프로젝트]를 쓴다.
 - 상태 변경의 task는 [작업]에 있는 작업 이름을 그대로 쓴다. 없는 작업을 지어내지 않는다.
-- 사용자가 말하지 않은 작업을 추가하지 않는다.`
+- 사용자가 말하지 않은 작업을 추가하지 않는다.
+- "그거", "방금 추가한 거", "그 작업"은 [최근 대화]를 보고 어떤 작업인지 찾는다. 찾을 수 없거나 여러 개라 애매하면 intent "clarify", message에 무엇을 확인할지 짧은 질문을 쓴다. 추측하지 않는다.
+- 여러 요청은 말한 순서대로 단계로 나눈다. 같은 명령에서 새로 등록하는 작업의 상태도 바꿀 수 있다 (등록 단계 다음에 상태 변경 단계).
+예시 ([현재 프로젝트]가 "앱"이고 [작업]에 "로그인(할 일)"이 있을 때):
+- "로그인 끝났어" → {"intent":"action","goal":"로그인 완료","steps":[{"tool":"set_task_status","args":{"project":"앱","task":"로그인","status":"done"}}]}
+- "결제랑 알림 추가하고 결제는 진행 중으로" → {"intent":"action","goal":"작업 2개 등록, 결제 진행","steps":[{"tool":"add_task","args":{"project":"앱","title":"결제"}},{"tool":"add_task","args":{"project":"앱","title":"알림"}},{"tool":"set_task_status","args":{"project":"앱","task":"결제","status":"doing"}}]}
+- "남은 거 뭐 있어?" → {"intent":"action","goal":"남은 작업 조회","steps":[{"tool":"list_tasks","args":{"project":"앱","status":"todo"}}]}
+- "작업 순서 어떻게 정하면 좋을까?" → {"intent":"none","steps":[]}`
 
 export interface RunStore {
   persistent: boolean
@@ -370,11 +379,19 @@ export function createActions(opts: {
       const mark = r?.status === 'succeeded' ? '✓' : r?.status === 'failed' ? '✗' : r?.status === 'skipped' ? '–' : '·'
       return `${mark} ${s.label}: ${r?.summary ?? s.description}${r?.status === 'succeeded' && s.risk !== 'read' ? (r.verified ? ' (저장 확인됨)' : ' (확인 실패)') : ''}`
     })
-    const head = run.status === 'succeeded' ? '작업을 완료했습니다.' : run.status === 'failed' ? '작업이 일부 또는 전부 실패했습니다.' : ''
+    const ok = run.steps.filter((s) => s.result?.status === 'succeeded').length
+    const bad = run.steps.filter((s) => s.result?.status === 'failed')
+    const n = run.steps.length
+    const head =
+      run.status === 'succeeded'
+        ? `작업을 완료했습니다.${n > 1 ? ` (${n}단계 모두 성공)` : ''}`
+        : run.status === 'failed'
+          ? `${n}단계 중 ${ok}개 성공, ${bad.length}개 실패${bad[0]?.result?.summary ? `: ${bad[0].result.summary}` : ''}`
+          : ''
     return [head, ...lines].filter(Boolean).join('\n')
   }
 
-  async function execute(userId: string, run: Run): Promise<Run> {
+  async function execute(userId: string, run: Run, via?: 'button' | 'voice'): Promise<Run> {
     const ctx = { userId, store: store! }
     let failed = false
     for (const step of run.steps) {
@@ -399,13 +416,22 @@ export function createActions(opts: {
     }
     run.status = failed ? 'failed' : 'succeeded'
     run.executed_at = new Date().toISOString()
-    run.report = report(run)
+    run.report = report(run) + (via ? `\n승인 방식: ${via === 'voice' ? '음성' : '화면 버튼'}` : '')
     await runs.save(userId, run)
     return run
   }
 
+  /** For a set_task_status step whose task doesn't exist yet: the earlier add_task step in this plan that creates it. */
+  function dependsOnEarlier(steps: Step[], args: Args): { project: string; title: string } | null {
+    if (!taskStatus(args.status)) return null
+    const adds = steps.filter((x) => x.tool === 'add_task' && norm(String(x.args.project)) === norm(str(args.project, 60)))
+    const pseudo = adds.map((x, i) => ({ id: `planned-${i}`, project_id: '', title: String(x.args.title), status: 'todo' as TaskStatus, created_at: '', updated_at: '' }))
+    const m = matchTask(pseudo, str(args.task, 200))
+    return 'task' in m ? { project: String(adds[0].args.project), title: m.task.title } : null
+  }
+
   /** Plans a command. Read-only plans run right away; plans that change data wait for approval. */
-  async function plan(userId: string, command: string, selected: string): Promise<{ kind: 'none' } | { kind: 'run'; run: Run }> {
+  async function plan(userId: string, command: string, selected: string, recent: string[] = []): Promise<{ kind: 'none' } | { kind: 'run'; run: Run }> {
     const ctx = { userId, store: store! }
     const projects = await store!.listProjects(userId)
     const current = selected ? findProject(projects, selected) : mentionedProject(projects, command)
@@ -424,6 +450,7 @@ export function createActions(opts: {
         `[프로젝트] ${projects.map((p) => `${p.name}(${PROJECT_STATUS_KO[p.status] ?? p.status})`).join(', ') || '(없음)'}`,
         `[현재 프로젝트] ${current?.name ?? '(없음)'}`,
         `[작업] ${tasks.map((t) => `${t.title}(${TASK_STATUS_KO[t.status]})`).join(' / ') || '(없음)'}`,
+        `[최근 대화]\n${recent.length ? recent.map((x) => `- ${x}`).join('\n') : '(없음)'}`,
         `[명령] ${command}`,
       ].join('\n'),
     )
@@ -435,6 +462,10 @@ export function createActions(opts: {
     const p = parsePlan(raw)
     // A plan with valid allowlisted steps is a task even if the AI labelled it otherwise.
     if (p.intent !== 'action' && p.steps.length && p.steps.every((s) => TOOL_MAP.has(s.tool))) p.intent = 'action'
+    if (p.intent === 'clarify') {
+      const run = await runs.create(userId, { ...base, intent: 'clarify', goal: p.goal, status: 'rejected', steps: [], report: `확인이 필요합니다: ${p.message || '어떤 작업인지 정확히 말씀해 주세요.'}` })
+      return { kind: 'run', run }
+    }
     if (p.intent === 'none' || (p.intent !== 'unsupported' && !p.steps.length)) return { kind: 'none' }
     if (p.intent === 'unsupported') {
       const run = await runs.create(userId, { ...base, intent: 'unsupported', goal: p.goal, status: 'rejected', steps: [], report: `실행할 수 없는 작업입니다. ${p.message}`.trim() })
@@ -451,7 +482,10 @@ export function createActions(opts: {
       // A plan without a project uses the selected/mentioned one.
       const args = { ...s.args, ...(tool.name !== 'list_projects' && !str(s.args.project, 60) && current ? { project: current.name } : {}) }
       const c = await tool.check(ctx, args)
-      if (!c.ok) errors.push(`${tool.label}: ${c.error}`)
+      // A status change for a task that an earlier step of this plan creates is checked again right before it runs.
+      const earlier = tool.name === 'set_task_status' && !c.ok ? dependsOnEarlier(steps, { ...s.args, project: args.project }) : null
+      if (earlier) steps.push({ tool: tool.name, label: tool.label, risk: tool.risk, args: { project: earlier.project, task: earlier.title, status: s.args.status }, description: `'${earlier.project}'의 '${earlier.title}' 상태 변경: → ${TASK_STATUS_KO[taskStatus(s.args.status) ?? 'todo']} (앞 단계에서 등록한 뒤)`, result: { status: 'pending' } })
+      else if (!c.ok) errors.push(`${tool.label}: ${c.error}`)
       else steps.push({ tool: tool.name, label: tool.label, risk: tool.risk, args: c.args, description: c.description, ...(c.note ? { note: c.note } : {}), result: { status: 'pending' } })
     }
     // Same step twice in one plan runs once.
@@ -470,9 +504,14 @@ export function createActions(opts: {
     return { kind: 'run', run: await execute(userId, run) }
   }
 
-  async function approve(userId: string, id: string): Promise<{ run?: Run; error?: string; status: number }> {
+  async function approve(userId: string, id: string, via: 'button' | 'voice' = 'button'): Promise<{ run?: Run; error?: string; status: number }> {
     const existing = await runs.get(userId, id)
     if (!existing) return { status: 404, error: '실행 계획을 찾을 수 없습니다.' }
+    if (via === 'voice' && existing.status === 'pending') {
+      // Voice approval: ordinary tasks only, and only within a minute. The button still works afterwards.
+      if (existing.steps.some((s) => s.risk === 'dangerous')) return { status: 403, error: '위험한 작업은 화면의 실행 버튼으로만 승인할 수 있습니다.', run: existing }
+      if (Date.now() - Date.parse(existing.created_at) > VOICE_APPROVAL_MS) return { status: 409, error: '음성 승인 시간(1분)이 지났습니다. 화면의 실행 버튼을 눌러 주세요.', run: existing }
+    }
     if (existing.status === 'pending' && Date.now() - Date.parse(existing.created_at) > PENDING_TTL_MS) {
       const expired = await runs.transition(userId, id, 'pending', 'expired')
       if (expired) {
@@ -483,7 +522,7 @@ export function createActions(opts: {
     }
     const claimed = await runs.transition(userId, id, 'pending', 'running') // only one request can win
     if (!claimed) return { status: 409, error: '이미 실행했거나 취소된 작업입니다. (중복 실행 방지)', run: existing }
-    return { status: 200, run: await execute(userId, claimed) }
+    return { status: 200, run: await execute(userId, claimed, via) }
   }
 
   async function cancel(userId: string, id: string) {
@@ -523,7 +562,8 @@ export function createActions(opts: {
       const command = str(req.body?.command, 500)
       if (!command) return void res.status(400).json({ error: '명령이 없습니다.' })
       try {
-        const out = await plan(userId, command, str(req.body?.project, 60))
+        const recent = (Array.isArray(req.body?.recent) ? req.body.recent : []).slice(-3).map((x: unknown) => str(x, 300)).filter(Boolean)
+        const out = await plan(userId, command, str(req.body?.project, 60), recent)
         return { ...out, persistent: runs.persistent }
       } catch (err) {
         console.error('[actions] plan', err)
@@ -540,7 +580,7 @@ export function createActions(opts: {
     '/actions/:id/approve',
     handle(async (req, res, userId) => {
       if (!isId(req.params.id)) return void res.status(400).json({ error: '잘못된 요청입니다.' })
-      const out = await approve(userId, String(req.params.id))
+      const out = await approve(userId, String(req.params.id), req.body?.via === 'voice' ? 'voice' : 'button')
       if (out.error) return void res.status(out.status).json({ error: out.error, run: out.run })
       return { run: out.run }
     }),

@@ -4,7 +4,7 @@ import MemoryPanel from './MemoryPanel'
 import { useVoice } from './lib/voice'
 import HoloAvatar from './HoloAvatar'
 import ActionCard from './ActionCard'
-import { ActionError, actionsApi, looksLikeAction, runText, type ActionRun } from './lib/actions'
+import { ActionError, actionsApi, looksLikeAction, matchApproval, runText, spokenSummary, type ActionRun } from './lib/actions'
 
 type ChatItem = Message & { action?: ActionRun }
 
@@ -75,8 +75,10 @@ export default function App() {
   const [avatarOn, setAvatarOn] = useState(() => localStorage.getItem(AVATAR_KEY) !== 'off')
   const abortRef = useRef<AbortController | null>(null)
   // Voice: a finished utterance is sent like a typed message (latest send via ref).
-  const sendRef = useRef<(text: string) => void>(() => {})
-  const voice = useVoice((text) => sendRef.current(text))
+  const sendRef = useRef<(text: string, voiceMeta?: { barge: boolean }) => void>(() => {})
+  const voice = useVoice((text, meta) => sendRef.current(text, meta))
+  // Latest task waiting for approval (voice approval applies only to this one).
+  const pendingRef = useRef<{ id: string; at: number; dangerous: boolean } | null>(null)
   voice.setOnWake(() => setAvatarOn(true)) // "자비스" brings the hologram up (not saved as a setting)
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -92,9 +94,12 @@ export default function App() {
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`
   }, [input])
 
-  async function send(text: string) {
+  async function send(text: string, voiceMeta?: { barge: boolean }) {
     const content = text.trim()
     if (!content || loading) return
+    const pend = pendingRef.current
+    const answer = voiceMeta && pend ? matchApproval(content) : null
+    if (answer && pend) return voiceDecision(content, answer, pend, voiceMeta!.barge)
     voice.stopSpeaking() // a new question interrupts the previous spoken answer
     voice.stopListening() // no second voice input while this one is being answered
     let full = ''
@@ -110,7 +115,8 @@ export default function App() {
       if (looksLikeAction(content)) {
         let run: ActionRun | null
         try {
-          const out = await actionsApi.plan(content, project, ctrl.signal)
+          const recent = messages.slice(-3).map((m) => `${m.role === 'user' ? '사용자' : 'JARVIS'}: ${m.content.slice(0, 300)}`)
+          const out = await actionsApi.plan(content, project, ctrl.signal, recent)
           run = out.kind === 'run' ? out.run : null // planner says it's not a task: answer as chat
         } catch (e) {
           if (ctrl.signal.aborted) throw e
@@ -124,7 +130,8 @@ export default function App() {
         if (run) {
           const text = runText(run)
           setMessages((prev) => [...prev.slice(0, -1), { role: 'assistant', content: text, action: run }])
-          voice.onReply(text)
+          if (run.status === 'pending') pendingRef.current = { id: run.id, at: Date.now(), dangerous: run.steps.some((s) => s.risk === 'dangerous') }
+          voice.onReply(spokenSummary(run))
           return
         }
       }
@@ -162,18 +169,39 @@ export default function App() {
   sendRef.current = send
 
   /** Approve or cancel a planned task run (the server runs it at most once). */
-  async function decide(id: string, kind: 'approve' | 'cancel') {
+  async function decide(id: string, kind: 'approve' | 'cancel', via: 'button' | 'voice' = 'button') {
     let run: ActionRun | undefined
     try {
-      run = (await actionsApi[kind](id)).run
+      run = (kind === 'approve' ? await actionsApi.approve(id, via) : await actionsApi.cancel(id)).run
+      if (pendingRef.current?.id === id) pendingRef.current = null
     } catch (e) {
       run = e instanceof ActionError ? e.run : undefined
-      setError(e instanceof Error ? e.message : '작업 처리 중 오류가 발생했습니다.')
+      const msg = e instanceof Error ? e.message : '작업 처리 중 오류가 발생했습니다.'
+      setError(msg)
+      if (via === 'voice' && (!run || run.status === 'pending')) voice.onReply(msg) // keep the voice conversation going
     }
     if (!run) return
     const done = run
     setMessages((prev) => prev.map((m) => (m.action?.id === id ? { ...m, content: runText(done), action: done } : m)))
-    if (kind === 'approve') voice.onReply(runText(done))
+    if (done.status === 'pending') return // refused (e.g. voice approval too late): card stays for the button
+    voice.onReply(kind === 'cancel' ? '취소했어요. 아무것도 바뀌지 않았어요.' : spokenSummary(done))
+  }
+
+  /** "실행"/"취소" said while a task waits for approval. */
+  async function voiceDecision(said: string, answer: 'approve' | 'cancel', pend: { id: string; at: number; dangerous: boolean }, barge: boolean) {
+    const reply = (text: string) => {
+      setMessages((prev) => [...prev, { role: 'user', content: said }, { role: 'assistant', content: text }])
+      voice.onReply(text)
+    }
+    // Anything heard while JARVIS was talking could be its own voice: never an approval.
+    if (barge) return reply('제가 말하는 중에 들린 소리는 승인으로 받지 않아요. 다시 말씀해 주세요.')
+    if (answer === 'approve' && pend.dangerous) return reply('위험한 작업은 화면의 실행 버튼으로만 승인할 수 있어요.')
+    if (answer === 'approve' && Date.now() - pend.at > 60_000) {
+      pendingRef.current = null
+      return reply('음성 승인 시간(1분)이 지났어요. 화면의 실행 버튼을 눌러 주세요.')
+    }
+    setMessages((prev) => [...prev, { role: 'user', content: said }])
+    await decide(pend.id, answer, 'voice')
   }
 
   function stop() {

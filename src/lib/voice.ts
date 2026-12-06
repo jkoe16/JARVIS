@@ -103,7 +103,7 @@ export function speechChunks(text: string, max = 180): string[] {
  * - speak() cancels whatever is playing first (no duplicate playback).
  * - Conversation mode: reply is spoken, then the mic reopens; talking over JARVIS interrupts it (barge-in).
  */
-export function useVoice(onFinalText: (text: string) => void) {
+export function useVoice(onFinalText: (text: string, meta: { barge: boolean }) => void) {
   const Ctor = typeof window !== 'undefined' ? getRecognitionCtor() : null
   const sttSupported = Boolean(Ctor)
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
@@ -218,6 +218,7 @@ export function useVoice(onFinalText: (text: string) => void) {
       rec.continuous = mode === 'wake' // standby keeps one long session (fewer restarts/beeps)
       rec.maxAlternatives = 1
       let cur = mode
+      const heardWhileSpeaking = mode === 'barge' // stays true after a barge-in turns into input
       let finalText = ''
       let fatal = false
       let base = 0 // where the user's words start (after the wake word)
@@ -308,7 +309,7 @@ export function useVoice(onFinalText: (text: string) => void) {
           }
           lastSentRef.current = { text, at: Date.now() }
           silenceRef.current = 0
-          finalRef.current(text)
+          finalRef.current(text, { barge: heardWhileSpeaking })
           return
         }
         if (convoRef.current) {
