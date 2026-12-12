@@ -6,6 +6,7 @@ import { ApiError, GoogleGenAI } from '@google/genai'
 import { createMemory, type ChatMessage } from './memory.js'
 import { createActions, seoulNow } from './actions.js'
 import { createConnectors } from './connectors/router.js'
+import { fallbackReminderStore, reminderTools, remindersRouter, supabaseReminderStore } from './reminders.js'
 
 const PORT = Number(process.env.PORT) || 3001
 // One or more comma-separated tokens; each token is a separate user with separate memories.
@@ -269,8 +270,11 @@ app.use('/api', memory.router)
 // App connector manager (separate module; in-memory state, no DB). Most apps are listed as 'planned' only.
 const connectors = createConnectors({ db: memory.db })
 // Task execution engine: allowlisted project tools + capabilities of connected apps (Gmail...); changes need approval.
-const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson, describeError, connectors: connectors.manager })
+// Reminders: saved by the task engine (approved), fired by the open page (notification + voice).
+const reminders = fallbackReminderStore(memory.db ? supabaseReminderStore(memory.db) : null)
+const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson, describeError, connectors: connectors.manager, extraTools: reminderTools(reminders) })
 app.use('/api', actions.router)
+app.use('/api', remindersRouter(reminders))
 app.use('/api', connectors.router)
 app.use(connectors.publicRouter) // /oauth/google/callback (outside /api: Google redirects without the app token)
 

@@ -63,7 +63,12 @@ export function looksLikeAction(text: string): boolean {
   const briefing = /(브리핑|하루요약|오늘요약|일일요약)/.test(t)
   // News (네이버 뉴스 connector): "AI 뉴스 알려줘", "오늘 주요 기사 보여줘".
   const news = /(뉴스|기사|헤드라인)/.test(t) && /(알려|보여|찾아|검색|확인|요약|뭐|있어|읽어)/.test(t)
-  return (subject && verb) || statusChange || mail || calendar || app || briefing || news
+  // Reminders: "30분 뒤에 빨래 알려줘", "내일 9시에 깨워줘", "알림 목록 보여줘", "빨래 알림 취소해줘".
+  const reminder =
+    (/(알림|리마인드|리마인더|알람)/.test(t) && /(등록|추가|맞춰|설정|해줘|해주|보여|목록|뭐|있어|취소|알려)/.test(t)) ||
+    /(분|시간)(뒤|후|있다가).*(알려|깨워|말해)/.test(t) ||
+    /(\d{1,2}시|정오|자정).*(깨워|알려줘|말해줘)/.test(t)
+  return (subject && verb) || statusChange || mail || calendar || app || briefing || news || reminder
 }
 
 export class ActionError extends Error {
