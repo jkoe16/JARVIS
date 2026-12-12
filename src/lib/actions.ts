@@ -70,13 +70,17 @@ export function looksLikeAction(text: string): boolean {
     (/(알림|리마인드|리마인더|알람)/.test(t) && /(등록|추가|맞춰|설정|해줘|해주|보여|목록|뭐|있어|취소|알려)/.test(t)) ||
     /(분|시간)(뒤|후|있다가).*(알려|깨워|말해)/.test(t) ||
     /(\d{1,2}시|정오|자정).*(깨워|알려줘|말해줘)/.test(t)
+  // Fine dust is answered by the weather tool: "미세먼지 어때", "공기 안 좋아?", "마스크 써야 해?".
+  const dust =
+    (/(미세먼지|초미세|황사|공기질|대기질|공기)/.test(t) && /(어때|어떄|알려|확인|보여|뭐|어떻|좋|나빠|나쁘|심해|많아|\?|야|래)/.test(t)) ||
+    /마스크(써|쓰|챙겨|필요|껴|끼)/.test(t)
   // Weather (Open-Meteo, no key): "오늘 날씨 어때", "내일 부산 비 와?", "우산 챙겨야 해?", "주말에 추워?".
   const weather =
     (/(날씨|기온|온도|일기예보|예보)/.test(t) && /(어때|어떄|알려|확인|보여|뭐|어떻|좋|나빠|추워|더워|\?|야|래)/.test(t)) ||
     /(비|눈)(와|오|올|내리|내릴)(\?|요|나|까|니|냐|려나|대|래|어|아)/.test(t) ||
     /우산(챙겨|필요|가져|들고)/.test(t) ||
     /(오늘|내일|모레|주말|아침|저녁|밤|밖|날)(에|은|는|이)?(많이|좀|너무)?(추워|더워|춥|덥)/.test(t)
-  return (subject && verb) || statusChange || mail || calendar || app || briefing || news || reminder || weather
+  return (subject && verb) || statusChange || mail || calendar || app || briefing || news || reminder || weather || dust
 }
 
 export class ActionError extends Error {

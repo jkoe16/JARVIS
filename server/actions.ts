@@ -350,7 +350,8 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 - 뉴스([도구]에 naver-news.* 가 있을 때):
   · 뉴스 찾기는 naver-news.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스"만 말하면 네이버 검색은 주제가 필요하므로 intent "clarify", message "어떤 주제의 뉴스를 찾을까요?".
   · 기본은 최신순(sort 생략). "관련 있는", "정확한"이라고 하면 sort "relevance". 개수를 말하면 max에 쓴다.
-- 날씨([도구]에 get_weather가 있을 때. "날씨", "기온", "비 와?", "우산 필요해?", "추워?"):
+- 날씨·미세먼지([도구]에 get_weather가 있을 때. "날씨", "기온", "비 와?", "우산 필요해?", "추워?", "미세먼지", "공기 어때", "마스크 써야 해?"):
+  · 미세먼지·초미세먼지·공기 질문도 get_weather로 계획한다 (답에 미세먼지가 함께 나온다).
   · get_weather 하나로 계획한다. place는 사용자가 말한 지역 (말하지 않았으면 비운다). date는 [오늘] 기준으로 계산한 YYYY-MM-DD ("내일" = [오늘]+1일, "토요일" = 오늘 이후 가장 가까운 토요일). 오늘이면 비운다.
   · 7일보다 먼 날짜나 지난 날짜도 그대로 계획한다 (도구가 안내한다). "서울이랑 부산 날씨"처럼 지역이 여럿이면 지역마다 단계를 나눈다.
 - 브리핑("오늘 브리핑", "브리핑해줘", "하루 요약", "아침 브리핑"):
@@ -387,6 +388,7 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 - "인공지능 뉴스 3개 알려줘" → {"intent":"action","goal":"인공지능 뉴스","steps":[{"tool":"naver-news.search_news","args":{"query":"인공지능","max":3}}]}
 예시 (날씨, [오늘]이 2026-12-07 (월)일 때):
 - "오늘 날씨 어때?" → {"intent":"action","goal":"오늘 날씨","steps":[{"tool":"get_weather","args":{}}]}
+- "오늘 미세먼지 어때?" → {"intent":"action","goal":"오늘 미세먼지","steps":[{"tool":"get_weather","args":{}}]}
 - "내일 부산 비 와?" → {"intent":"action","goal":"내일 부산 날씨","steps":[{"tool":"get_weather","args":{"place":"부산","date":"2026-12-08"}}]}
 예시 (Google Calendar와 Gmail이 연결되어 있고 [오늘]이 2026-12-07 (월), [현재 프로젝트]가 "앱"일 때):
 - "오늘 브리핑" → {"intent":"action","goal":"오늘 브리핑","steps":[{"tool":"get_weather","args":{}},{"tool":"google-calendar.list_events","args":{"from":"2026-12-07","to":"2026-12-07"}},{"tool":"gmail.search_mail","args":{"query":"is:unread newer_than:1d","max":5}},{"tool":"list_tasks","args":{"project":"앱","status":"open"}}]}`
