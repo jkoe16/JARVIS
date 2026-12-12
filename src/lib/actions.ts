@@ -48,7 +48,11 @@ export function looksLikeAction(text: string): boolean {
   const mail =
     /(메일|이메일|지메일|gmail|편지함|받은편지)/i.test(t) &&
     /(확인|읽어|보여|검색|찾아|알려|왔|온거|있어|있나|초안|써줘|작성|보내|발송|답장)/.test(t)
-  return (subject && verb) || statusChange || mail
+  // Calendar (Google Calendar connector): "내일 일정 알려줘", "월요일 3시 회의 잡아줘", "치과 일정 취소해줘".
+  const calendar =
+    /(일정|캘린더|스케줄|약속|미팅|회의|calendar)/i.test(t) &&
+    /(확인|알려|보여|조회|뭐있|뭐야|있어|있나|언제|잡아|등록|추가|넣어|만들어|예약|삭제|지워|취소|빼줘)/.test(t)
+  return (subject && verb) || statusChange || mail || calendar
 }
 
 export class ActionError extends Error {
