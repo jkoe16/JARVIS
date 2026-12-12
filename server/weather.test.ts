@@ -1,0 +1,119 @@
+/** Weather tests. MOCK ONLY: a fake fetch stands in for Open-Meteo and a fake planner for the AI. */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createActions, memoryRunStore, PLANNER_PROMPT } from './actions.js'
+import { memoryReminderStore, reminderTools } from './reminders.js'
+import { findPlace, skyKo, weatherTools } from './weather.js'
+
+const U = 'user-a'
+const NOW = new Date('2026-12-07T01:00:00Z') // Monday 10:00 in Seoul
+const DAYS = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13']
+
+type Call = URL
+function fakeFetch(opts: { geo?: Record<string, unknown[]>; down?: boolean } = {}) {
+  const calls: Call[] = []
+  const fn = (async (input: string | URL) => {
+    const url = new URL(String(input))
+    calls.push(url)
+    if (opts.down) return new Response('busy', { status: 503 })
+    if (url.hostname === 'geocoding-api.open-meteo.com') {
+      const key = `${url.searchParams.get('name')}|${url.searchParams.get('countryCode') ?? ''}`
+      return Response.json({ results: opts.geo?.[key] })
+    }
+    return Response.json({
+      current: { time: '2026-12-07T10:00', temperature_2m: 2.6, apparent_temperature: -1.4, weather_code: 0 },
+      daily: {
+        time: DAYS,
+        weather_code: [0, 63, 3, 3, 71, 1, 2],
+        temperature_2m_max: [6.8, 9.2, 5, 5, 1, 4, 4],
+        temperature_2m_min: [-2.3, 3.1, 0, 0, -5, -1, -1],
+        precipitation_probability_max: [10, 80, 20, 0, 60, 0, 0],
+      },
+    })
+  }) as typeof fetch
+  return { fn, calls }
+}
+
+function engine(fetchFn: typeof fetch) {
+  let next = '{}'
+  const actions = createActions({
+    store: null,
+    runs: memoryRunStore(),
+    now: () => NOW,
+    extraTools: [...reminderTools(memoryReminderStore(), () => NOW), ...weatherTools({ fetchFn, now: () => NOW, defaultPlace: '서울' })],
+    generateJson: async () => next,
+  })
+  return { actions, plan: (json: object) => void (next = JSON.stringify(json)) }
+}
+
+test('날씨 코드와 지역: 한국 도시는 바로, 그 밖은 지역 검색 (국내 먼저)', async () => {
+  assert.equal(skyKo(0), '맑음')
+  assert.equal(skyKo(63), '비')
+  assert.equal(skyKo(1234), '알 수 없음')
+  const f = fakeFetch({ geo: { '파리|KR': [], '파리|': [{ name: '파리', latitude: 48.85, longitude: 2.35, country_code: 'FR' }], '가평|KR': [{ name: '가평군', latitude: 37.83, longitude: 127.51, country_code: 'KR' }] } })
+  assert.deepEqual(await findPlace(f.fn, '부산광역시'), { name: '부산', lat: 35.1796, lon: 129.0756 })
+  assert.equal(f.calls.length, 0) // built-in table, no lookup
+  assert.deepEqual(await findPlace(f.fn, '가평'), { name: '가평군', lat: 37.83, lon: 127.51 })
+  assert.deepEqual(await findPlace(f.fn, '파리'), { name: '파리(FR)', lat: 48.85, lon: 2.35 })
+  assert.equal(f.calls[0].searchParams.get('countryCode'), 'KR')
+  assert.equal(f.calls[0].searchParams.get('language'), 'ko')
+  assert.ok('error' in (await findPlace(f.fn, '없는동네')))
+})
+
+test('엔진: "오늘 날씨" 승인 없이 바로 실행, 지금 기온·체감·최고최저·비 확률', async () => {
+  const f = fakeFetch()
+  const e = engine(f.fn)
+  e.plan({ intent: 'action', goal: '오늘 날씨', steps: [{ tool: 'get_weather', args: {} }] })
+  const out = await e.actions.plan(U, '오늘 날씨 어때', '')
+  assert.ok(out.kind === 'run' && out.run.status === 'succeeded')
+  assert.match(out.run.report, /서울 오늘 12\/7\(월\): 지금 맑음, 3도 \(체감 -1도\), 최고 7도, 최저 -2도, 비 올 확률 10%\./)
+  const forecast = f.calls.find((u) => u.hostname === 'api.open-meteo.com')!
+  assert.equal(forecast.searchParams.get('timezone'), 'Asia/Seoul')
+  assert.equal(forecast.searchParams.get('latitude'), '37.5665')
+})
+
+test('엔진: "내일 부산 비 와?" 내일 예보와 우산 안내', async () => {
+  const e = engine(fakeFetch().fn)
+  e.plan({ intent: 'action', goal: '내일 부산 날씨', steps: [{ tool: 'get_weather', args: { place: '부산', date: '2026-12-08' } }] })
+  const out = await e.actions.plan(U, '내일 부산 비 와?', '')
+  assert.ok(out.kind === 'run' && out.run.status === 'succeeded')
+  assert.match(out.run.report, /부산 내일 12\/8\(화\): 비, 최고 9도, 최저 3도, 비 올 확률 80%\. 우산을 챙기세요\./)
+})
+
+test('엔진: 너무 먼 날짜·지난 날짜·모르는 지역·서비스 장애는 알기 쉽게 실패', async () => {
+  const e = engine(fakeFetch({ geo: {} }).fn)
+  for (const [args, re] of [
+    [{ date: '2026-12-20' }, /7일 뒤\(2026-12-13\)까지만/],
+    [{ date: '2026-12-06' }, /지난 날짜/],
+    [{ date: '12월 8일' }, /날짜 형식/],
+    [{ place: '없는동네' }, /'없는동네' 지역을 찾을 수 없습니다/],
+  ] as const) {
+    e.plan({ intent: 'action', goal: 'x', steps: [{ tool: 'get_weather', args }] })
+    const out = await e.actions.plan(U, '날씨', '')
+    assert.ok(out.kind === 'run' && out.run.status === 'rejected', JSON.stringify(args)) // checked before running
+    assert.match(out.run.report, re)
+  }
+  const down = engine(fakeFetch({ down: true }).fn)
+  down.plan({ intent: 'action', goal: 'x', steps: [{ tool: 'get_weather', args: {} }] })
+  const out = await down.actions.plan(U, '날씨', '')
+  assert.ok(out.kind === 'run' && out.run.status === 'failed')
+  assert.match(out.run.report, /날씨 정보를 가져오지 못했습니다 \(503\)/)
+})
+
+test('브리핑: 날씨가 맨 앞, 날씨가 안 돼도 나머지 조회는 실행', async () => {
+  assert.match(PLANNER_PROMPT, /get_weather \{\} → google-calendar\.list_events/)
+  const steps = [{ tool: 'get_weather', args: {} }, { tool: 'list_reminders', args: {} }]
+  const ok = engine(fakeFetch().fn)
+  ok.plan({ intent: 'action', goal: '오늘 브리핑', steps })
+  const good = await ok.actions.plan(U, '오늘 브리핑', '')
+  assert.ok(good.kind === 'run' && good.run.status === 'succeeded')
+  assert.match(good.run.steps[0].result?.summary ?? '', /서울 오늘/)
+  assert.match(good.run.steps[1].result?.summary ?? '', /대기 중인 알림이 없습니다/)
+
+  const bad = engine(fakeFetch({ down: true }).fn)
+  bad.plan({ intent: 'action', goal: '오늘 브리핑', steps })
+  const out = await bad.actions.plan(U, '오늘 브리핑', '')
+  assert.ok(out.kind === 'run')
+  assert.equal(out.run.steps[0].result?.status, 'failed')
+  assert.equal(out.run.steps[1].result?.status, 'succeeded')
+})

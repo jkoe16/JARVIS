@@ -38,6 +38,8 @@ const APP_WORDS = /(구글드라이브|드라이브|drive|구글문서|구글독
 
 export function looksLikeAction(text: string): boolean {
   const t = text.replace(/\s+/g, '')
+  // "내일 날씨 어떻게 돼?" asks for the forecast, not advice.
+  if (/(날씨|기온|예보).*어떻게(돼|될|되)/.test(t)) return true
   if (/어떻게|방법|왜|추천|조언/.test(t)) return false
   const subject = /(작업|할일|태스크|task|todo|프로젝트)/i.test(t)
   const verb = /(등록|추가|넣어|만들어|완료|끝났|끝냈|마쳤|시작|진행중|보류|바꿔|변경|상태|목록|보여|알려|조회|리스트|확인|뭐있|뭐야|남았|처리)/.test(t)
@@ -68,7 +70,13 @@ export function looksLikeAction(text: string): boolean {
     (/(알림|리마인드|리마인더|알람)/.test(t) && /(등록|추가|맞춰|설정|해줘|해주|보여|목록|뭐|있어|취소|알려)/.test(t)) ||
     /(분|시간)(뒤|후|있다가).*(알려|깨워|말해)/.test(t) ||
     /(\d{1,2}시|정오|자정).*(깨워|알려줘|말해줘)/.test(t)
-  return (subject && verb) || statusChange || mail || calendar || app || briefing || news || reminder
+  // Weather (Open-Meteo, no key): "오늘 날씨 어때", "내일 부산 비 와?", "우산 챙겨야 해?", "주말에 추워?".
+  const weather =
+    (/(날씨|기온|온도|일기예보|예보)/.test(t) && /(어때|어떄|알려|확인|보여|뭐|어떻|좋|나빠|추워|더워|\?|야|래)/.test(t)) ||
+    /(비|눈)(와|오|올|내리|내릴)(\?|요|나|까|니|냐|려나|대|래|어|아)/.test(t) ||
+    /우산(챙겨|필요|가져|들고)/.test(t) ||
+    /(오늘|내일|모레|주말|아침|저녁|밤|밖|날)(에|은|는|이)?(많이|좀|너무)?(추워|더워|춥|덥)/.test(t)
+  return (subject && verb) || statusChange || mail || calendar || app || briefing || news || reminder || weather
 }
 
 export class ActionError extends Error {
