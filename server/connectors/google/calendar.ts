@@ -25,7 +25,7 @@ const DEFAULT_DAYS = 7
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토']
 
 type EventTime = { date?: string; dateTime?: string; timeZone?: string }
-type Event = { id: string; summary?: string; location?: string; status?: string; start?: EventTime; end?: EventTime }
+type Event = { id: string; summary?: string; location?: string; status?: string; start?: EventTime; end?: EventTime; organizer?: { self?: boolean } }
 
 class CalendarError extends Error {
   constructor(
@@ -247,6 +247,9 @@ export function calendarConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fe
       }
       target = found[0]
     }
+    // Someone else's event (an invitation): JARVIS never deletes it; the user can decline it in Google Calendar.
+    if (target.organizer && target.organizer.self === false)
+      return { ok: false, error: `'${target.summary || '(제목 없음)'}'은(는) 다른 사람이 만든 일정이라 삭제하지 않았습니다. Google Calendar에서 직접 거절하거나 지워 주세요.`, code: 'permission_denied' }
     await call(ctx, 'dangerous', `/events/${target.id}?sendUpdates=none`, { method: 'DELETE' })
     return { ok: true, summary: `일정 삭제: ${target.summary || '(제목 없음)'} (${describeTime(target.start, target.end)})`, data: { id: target.id } }
   }

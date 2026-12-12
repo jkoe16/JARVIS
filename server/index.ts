@@ -4,7 +4,7 @@ import express from 'express'
 import { createHash } from 'node:crypto'
 import { ApiError, GoogleGenAI } from '@google/genai'
 import { createMemory, type ChatMessage } from './memory.js'
-import { createActions } from './actions.js'
+import { createActions, seoulNow } from './actions.js'
 import { createConnectors } from './connectors/router.js'
 
 const PORT = Number(process.env.PORT) || 3001
@@ -21,7 +21,8 @@ const SYSTEM_PROMPT = `너는 JARVIS, 사용자의 개인 AI 비서다.
 - 기본적으로 한국어로, 사용자가 다른 언어를 쓰면 그 언어로 답한다.
 - 정중하고 간결하게, 핵심부터 답한다.
 - 모르는 것은 추측하지 말고 모른다고 말한다.
-- 너는 대화와 기억만 할 수 있다. 일정 등록, 파일 수정, 외부 전송 같은 실제 작업은 실행할 수 없으므로 실행했다고 말하지 않는다.
+- 대화 답변에서는 일정 등록, 파일 수정, 외부 전송 같은 실제 작업을 직접 실행하지 못하므로 실행했다고 말하지 않는다. (연결된 앱의 작업은 별도의 작업 실행 엔진이 사용자 승인을 받아 처리한다.)
+- 날짜·요일·시간 질문은 아래 [지금]을 기준으로 답한다.
 - 아래의 [기억], [이전 작업 맥락], [관련 과거 대화]는 저장된 과거 정보다. 지금 질문과 관련 있을 때만 자연스럽게 활용하고, 관련 없으면 언급하지 않는다.
 - 사용자의 개인 정보, 과거 대화, 프로젝트 진행 상황이 위 정보에 없으면 추측하거나 지어내지 말고 "기억에 없다"고 말한다.
 - 기억끼리 내용이 다르면 날짜가 최신인 것을 따르고, 중요한 내용이면 사용자에게 확인한다.
@@ -309,7 +310,9 @@ app.post('/api/chat', async (req, res) => {
   // Same memories go to whichever AI answers, so switching AI keeps the context.
   const ctx = await memory.contextFor(userId, project, userText, { conversationId, isNewConversation: result.length === 1 })
   if (ctx.notice) emit({ type: 'notice', text: ctx.notice })
-  const system = ctx.text ? `${SYSTEM_PROMPT}\n\n${ctx.text}` : SYSTEM_PROMPT
+  // The server runs in UTC; the user is in Seoul, so the AI gets today's date and time here.
+  const base = `${SYSTEM_PROMPT}\n\n[지금] ${seoulNow(new Date())}, Asia/Seoul`
+  const system = ctx.text ? `${base}\n\n${ctx.text}` : base
 
   try {
     const provider = await generate({ system, messages: result }, emit, controller.signal)

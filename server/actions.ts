@@ -310,6 +310,12 @@ export function seoulToday(now: Date): string {
   return `${k.toISOString().slice(0, 10)} (${WEEKDAY_KO[k.getUTCDay()]})`
 }
 
+/** Today's date and the current time in Seoul, e.g. '2026-12-07 (월) 10:00' (for AI prompts). */
+export function seoulNow(now: Date): string {
+  const k = new Date(now.getTime() + 9 * 3600_000)
+  return `${seoulToday(now)} ${k.toISOString().slice(11, 16)}`
+}
+
 export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 명령을 보고 아래 [도구]만으로 실행 계획을 JSON으로 만든다.
 출력 형식 (JSON 하나만):
 {"intent": "action" | "none" | "unsupported", "goal": "사용자가 원하는 결과 한 줄", "steps": [{"tool": "도구 이름", "args": {...}}], "message": "unsupported일 때 이유"}
@@ -613,7 +619,7 @@ export function createActions(opts: {
       raw = await generateJson(
       PLANNER_PROMPT,
       [
-        `[오늘] ${seoulToday(opts.now?.() ?? new Date())}, Asia/Seoul`,
+        `[오늘] ${seoulNow(opts.now?.() ?? new Date())}, Asia/Seoul`,
         `[도구]\n${tools.planner.map((t) => `- ${t.spec}`).join('\n') || '(없음)'}`,
         `[연결 안 된 앱] ${tools.off.join(', ') || '(없음)'}`,
         `[프로젝트] ${projects.map((p) => `${p.name}(${PROJECT_STATUS_KO[p.status] ?? p.status})`).join(', ') || '(없음)'}`,

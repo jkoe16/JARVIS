@@ -50,7 +50,7 @@ powershell -ExecutionPolicy Bypass -File scripts\gmail-test.ps1
 3. JARVIS 상단 '앱' 버튼 → Google Calendar 연결. 이미 Gmail에 로그인했어도 캘린더 권한 승인 화면이 한 번 더 나옵니다(기존 Gmail 권한은 유지).
 
 권한: 조회 → `calendar.events.readonly`, 등록·삭제 → `calendar.events`. 기본(primary) 캘린더만 쓰고, 참석자를 넣지 않으며 초대 메일도 보내지 않습니다(`sendUpdates=none`).
-삭제는 화면 버튼 승인 후에만 실행되고, 제목이 맞는 다가오는 일정이 정확히 1개일 때만 지웁니다(0개·여러 개면 삭제하지 않음).
+삭제는 화면 버튼 승인 후에만 실행되고, 제목이 맞는 다가오는 일정이 정확히 1개일 때만 지웁니다(0개·여러 개면 삭제하지 않음). 다른 사람이 만든 일정(초대받은 일정)은 지우지 않습니다.
 시간은 한국 시간(Asia/Seoul) 기준입니다.
 
 ## 8. 다른 Google 앱 (같은 프로젝트, 추가 환경변수 없음)

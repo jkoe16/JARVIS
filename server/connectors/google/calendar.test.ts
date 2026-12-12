@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createActions, memoryRunStore, seoulToday } from '../../actions.js'
+import { createActions, memoryRunStore, seoulNow, seoulToday } from '../../actions.js'
 import { ConnectorManager } from '../manager.js'
 import { memoryTokenStore } from '../tokenStore.js'
 import { CALENDAR_SCOPES, calendarConnector, describeTime, listRange, newEvent, parseWhen } from './calendar.js'
@@ -21,6 +21,7 @@ const EVENTS: Record<string, unknown>[] = [
   { id: 'ev2', summary: '회의', location: '본사', start: { dateTime: '2026-12-08T10:00:00+09:00' }, end: { dateTime: '2026-12-08T11:00:00+09:00' } },
   { id: 'ev3', summary: '회의', start: { dateTime: '2026-12-09T10:00:00+09:00' }, end: { dateTime: '2026-12-09T11:00:00+09:00' } },
   { id: 'ev4', summary: '휴가', start: { date: '2026-12-24' }, end: { date: '2026-12-26' } },
+  { id: 'ev5', summary: '동아리 모임', organizer: { self: false }, start: { dateTime: '2026-12-10T18:00:00+09:00' }, end: { dateTime: '2026-12-10T20:00:00+09:00' } },
 ]
 
 type Call = { url: URL; init: RequestInit }
@@ -83,6 +84,8 @@ test('날짜 해석: 한국 시간 기본, 잘못된 날짜 거부', () => {
   for (const bad of ['2026-02-30', '2026-12-11T25:00', '내일', '1999-01-01', '2026-13-01']) assert.equal(parseWhen(bad), null, bad)
   assert.equal(seoulToday(NOW), '2026-12-07 (월)')
   assert.equal(seoulToday(new Date('2026-12-06T16:00:00Z')), '2026-12-07 (월)') // past midnight in Seoul
+  assert.equal(seoulNow(NOW), '2026-12-07 (월) 10:00')
+  assert.equal(seoulNow(new Date('2026-12-12T08:53:00Z')), '2026-12-12 (토) 17:53')
   assert.equal(describeTime({ dateTime: '2026-12-11T15:00:00+09:00' }, { dateTime: '2026-12-11T16:00:00+09:00' }), '12/11(금) 15:00~16:00')
   assert.equal(describeTime({ date: '2026-12-24' }, { date: '2026-12-26' }), '12/24(목)~12/25(금) 종일')
 })
@@ -233,7 +236,7 @@ test('엔진: 일정 조회는 바로 실행, 플래너에 오늘 날짜 제공'
   await e.connect(['read'])
   e.plan({ intent: 'action', goal: '내일 일정', steps: [{ tool: 'google-calendar.list_events', args: { from: '2026-12-08', to: '2026-12-08' } }] })
   const out = await e.actions.plan(U, '내일 일정 알려줘', '')
-  assert.match(e.prompts[0], /\[오늘\] 2026-12-07 \(월\), Asia\/Seoul/)
+  assert.match(e.prompts[0], /\[오늘\] 2026-12-07 \(월\) 10:00, Asia\/Seoul/)
   assert.match(e.prompts[0], /google-calendar\.list_events/)
   assert.ok(out.kind === 'run' && out.run.status === 'succeeded')
   assert.match(out.run.report, /· 12\/8\(화\) 10:00~11:00 회의 @본사/)
@@ -273,4 +276,14 @@ test('엔진: 일정 삭제는 권한 없으면 거부, 있으면 화면 버튼�
   // Other deletions stay blocked.
   const other = await e.actions.plan(U, '파일 삭제해줘', '')
   assert.ok(other.kind === 'run' && /실행할 수 없습니다/.test(other.run.report))
+})
+
+test('일정 삭제: 다른 사람이 만든 일정(초대받은 일정)은 지우지 않음', async () => {
+  const s = setup()
+  await s.connect(['read', 'dangerous'])
+  const out = await s.manager.executeApproved(U, { connector: 'google-calendar', capability: 'delete_event', args: { query: '동아리', date: '2026-12-10' } })
+  const r = result(out)
+  assert.equal(r?.status, 'failed')
+  assert.match(r?.error ?? '', /다른 사람이 만든 일정/)
+  assert.equal(s.api('DELETE', /\/events\//).length, 0)
 })
