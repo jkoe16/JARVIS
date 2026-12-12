@@ -23,3 +23,7 @@ services:
         sync: false
       - key: CONNECTOR_TOKEN_KEY
         sync: false
+      - key: NAVER_CLIENT_ID
+        sync: false
+      - key: NAVER_CLIENT_SECRET
+        sync: false

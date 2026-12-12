@@ -8,6 +8,7 @@ import { gmailConnector } from './google/gmail.js'
 import { GoogleOAuth } from './google/oauth.js'
 import { ConnectorManager } from './manager.js'
 import { mockConnector } from './mock.js'
+import { naverNewsConnector } from './naver/news.js'
 import { memoryTokenStore, supabaseTokenStore } from './tokenStore.js'
 import type { ConnectorMode, Platform } from './types.js'
 
@@ -37,6 +38,8 @@ export function createConnectors(opts: { db?: SupabaseClient | null } = {}) {
   manager.register(calendarConnector(google), { replace: true })
   manager.register(driveConnector(google), { replace: true })
   manager.register(docsConnector(google), { replace: true })
+  // API-key apps: keys come from server env (no login).
+  manager.register(naverNewsConnector(), { replace: true })
 
   const publicRouter = Router()
   publicRouter.get('/oauth/google/callback', async (req, res) => {
