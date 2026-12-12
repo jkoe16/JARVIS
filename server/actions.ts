@@ -242,8 +242,12 @@ function describeCall(app: string, cap: Capability, args: Args): string {
   return [`${app} ${cap.label}`, ...lines].join('\n')
 }
 
-/** Readable result: mail lists as lines, a read mail with its body. */
+/** Readable result: mail lists as lines, a read mail with its body, events as "when title". */
 function formatResult(summary: string, data: unknown): string {
+  if (Array.isArray(data) && data.length && data.every((x) => x && typeof x === 'object' && 'when' in x && 'summary' in x)) {
+    const rows = (data as { when?: string; summary?: string; location?: string }[]).map((e) => `· ${e.when} ${e.summary}${e.location ? ` @${e.location}` : ''}`)
+    return [summary, ...rows].join('\n')
+  }
   if (Array.isArray(data) && data.length && data.every((x) => x && typeof x === 'object' && 'subject' in x)) {
     const rows = (data as { from?: string; subject?: string; unread?: boolean }[]).map(
       (m) => `· ${m.unread ? '[안읽음] ' : ''}${(m.from ?? '').replace(/\s*<[^>]*>/, '') || '(보낸 사람 없음)'} — ${m.subject || '(제목 없음)'}`,
@@ -296,6 +300,21 @@ export function connectorTool(manager: ConnectorManager, appId: string, app: str
 const BLOCKED = /((문자|카톡|메시지).{0,10}(보내|전송|발송)|삭제|지워|포맷|송금|결제|이체|업로드|외부.{0,4}(전송|공유)|(코드|명령어|스크립트|프로그램).{0,6}(실행|돌려)|파일.{0,6}(열어|만들어|수정해|옮겨|복사해)|컴퓨터.{0,6}(꺼|종료|재시작|제어))\s?(해|줘|주세요|하세요|해라|하자|할래|$)/
 /** Mail sending: allowed only through a connected mail app's send tool (always approved with the screen button). */
 const MAIL_SEND = /(메일|이메일|답장).{0,10}(보내|전송|발송)\s?(해|줘|주세요|하세요|해라|하자|할래|$)/
+/** Calendar event deletion: allowed only through a connected calendar's delete tool (always approved with the screen button). */
+const CAL_DELETE = /(일정|캘린더|스케줄|약속).{0,15}(삭제|지워|취소)/
+
+const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토']
+/** "2026-12-06 (일)" in Asia/Seoul (UTC+9, no daylight saving time). */
+export function seoulToday(now: Date): string {
+  const k = new Date(now.getTime() + 9 * 3600_000)
+  return `${k.toISOString().slice(0, 10)} (${WEEKDAY_KO[k.getUTCDay()]})`
+}
+
+/** Today's date and the current time in Seoul, e.g. '2026-12-07 (월) 10:00' (for AI prompts). */
+export function seoulNow(now: Date): string {
+  const k = new Date(now.getTime() + 9 * 3600_000)
+  return `${seoulToday(now)} ${k.toISOString().slice(11, 16)}`
+}
 
 export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 명령을 보고 아래 [도구]만으로 실행 계획을 JSON으로 만든다.
 출력 형식 (JSON 하나만):
@@ -312,8 +331,15 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · 초안 작성은 gmail.draft_mail, 발송은 gmail.send_mail. to는 사용자가 말한 이메일 주소만 쓴다. 주소를 모르면 intent "clarify"로 주소를 묻는다. 지어내지 않는다.
   · 사용자가 "보내", "발송"이라고 하지 않았으면 send_mail을 쓰지 않는다 (초안이면 draft_mail).
   · 제목·본문은 사용자가 말한 내용을 바탕으로 정중하게 쓴다.
+- 일정([도구]에 google-calendar.* 가 있을 때):
+  · 날짜는 [오늘]을 기준으로 계산해 YYYY-MM-DD, 시간은 YYYY-MM-DDTHH:mm (한국 시간)으로 쓴다. "금요일"은 오늘 이후 가장 가까운 금요일. 오후 3시 = 15:00.
+  · 일정 확인은 google-calendar.list_events. 하루만이면 from과 to에 같은 날짜. 날짜 말이 없으면 from, to를 비운다 (오늘부터 7일).
+  · 일정 등록은 google-calendar.create_event. 시간을 말하지 않았으면 start에 날짜만 쓴다 (종일). 끝 시간을 말하지 않았으면 end를 비운다 (1시간). 참석자 초대는 하지 않는다.
+  · 일정 삭제는 사용자가 "삭제", "지워", "취소"라고 할 때만 google-calendar.delete_event에 query(일정 제목)와 아는 경우 date로 계획한다.
 - [연결 안 된 앱]에 있는 앱이나 기능이 필요한 요청이면 intent "unsupported", message에 "<앱>이 연결되어 있지 않습니다(또는 <기능> 권한이 꺼져 있습니다). 상단 '앱' 버튼에서 연결하세요."
-- 도구에 없는 일(파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
+- 연결된 앱 도구(이름이 "앱.기능" 형태)로 할 수 있는 일이면 그 도구를 쓴다. 인자는 [도구]의 설명을 따르고, 모르는 값(이메일, ID, 채널 등)은 지어내지 말고 intent "clarify"로 묻는다.
+- 삭제·업로드·공유·전송·댓글 같은 위험한 앱 도구는 사용자가 그 동작을 분명히 말했을 때만 쓴다.
+- [도구]에 없는 일(파일, 삭제, 외부 전송, 코드 실행, 기기 제어 등)이면 intent "unsupported".
 - 도구 이름과 인자 이름은 [도구]에 적힌 것만 쓴다. 단계는 최대 ${MAX_STEPS}개.
 - 프로젝트 이름은 [프로젝트]에 있는 이름을 그대로 쓴다. 명령에 프로젝트가 없으면 [현재 프로젝트]를 쓴다.
 - 상태 변경의 task는 [작업]에 있는 작업 이름을 그대로 쓴다. 없는 작업을 지어내지 않는다.
@@ -328,7 +354,10 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 예시 (Gmail이 연결되어 있을 때):
 - "안 읽은 메일 확인해줘" → {"intent":"action","goal":"안 읽은 메일 확인","steps":[{"tool":"gmail.search_mail","args":{"query":"is:unread","max":5}}]}
 - "김팀장 메일 읽어줘" → {"intent":"action","goal":"김팀장 메일 읽기","steps":[{"tool":"gmail.read_mail","args":{"query":"from:김팀장"}}]}
-- "a@b.com에 내일 회의 2시로 변경됐다고 초안 써줘" → {"intent":"action","goal":"회의 변경 안내 초안","steps":[{"tool":"gmail.draft_mail","args":{"to":"a@b.com","subject":"내일 회의 시간 변경 안내","body":"안녕하세요.\\n내일 회의 시간이 2시로 변경되었습니다.\\n감사합니다."}}]}`
+- "a@b.com에 내일 회의 2시로 변경됐다고 초안 써줘" → {"intent":"action","goal":"회의 변경 안내 초안","steps":[{"tool":"gmail.draft_mail","args":{"to":"a@b.com","subject":"내일 회의 시간 변경 안내","body":"안녕하세요.\\n내일 회의 시간이 2시로 변경되었습니다.\\n감사합니다."}}]}
+예시 (Google Calendar가 연결되어 있고 [오늘]이 2026-12-07 (월)일 때):
+- "내일 일정 알려줘" → {"intent":"action","goal":"내일 일정 확인","steps":[{"tool":"google-calendar.list_events","args":{"from":"2026-12-08","to":"2026-12-08"}}]}
+- "금요일 3시에 치과 일정 잡아줘" → {"intent":"action","goal":"치과 일정 등록","steps":[{"tool":"google-calendar.create_event","args":{"summary":"치과","start":"2026-12-11T15:00"}}]}`
 
 export interface RunStore {
   persistent: boolean
@@ -461,6 +490,8 @@ export function createActions(opts: {
   /** Connected apps become tools. Only 'real' apps by default (mock apps are for tests). */
   connectors?: ConnectorManager
   connectorModes?: ConnectorMode[]
+  /** Clock for the planner's [오늘] line (tests). */
+  now?: () => Date
 }) {
   const { store, generateJson, connectors } = opts
   const connectorModes = opts.connectorModes ?? ['real']
@@ -558,8 +589,23 @@ export function createActions(opts: {
     const current = selected ? findProject(projects, selected) : mentionedProject(projects, command)
     const tasks = current && store ? await store.listTasks(userId, current.id) : []
     const base = { command, intent: 'action', goal: '', needs_approval: false, report: '', executed_at: null }
-    if (BLOCKED.test(command)) {
-      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: '이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경과 연결된 앱의 기능(예: Gmail 조회·초안·승인 후 발송)입니다. (삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)' })
+    const calDelete = CAL_DELETE.test(command)
+    if (calDelete && !tools.planner.some((t) => t.name === 'google-calendar.delete_event')) {
+      const cal = connectors?.get(userId, 'google-calendar')
+      const why =
+        cal?.state === 'connected'
+          ? "Google Calendar '발송·삭제' 권한이 꺼져 있습니다. 상단 '앱' 버튼에서 삭제 권한을 켜고 다시 연결하세요."
+          : "Google Calendar가 연결되어 있지 않습니다. 상단 '앱' 버튼에서 Google Calendar를 연결하세요."
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: `일정을 삭제할 수 없습니다. ${why}` })
+      return { kind: 'run', run }
+    }
+    // Deleting/sending/uploading is planned only with a named, connected app's dangerous tool (screen-button approval);
+    // everything else that matches BLOCKED stays refused.
+    const named = connectors ? connectors.select(userId, command).filter((s) => connectorModes.includes(s.mode)) : []
+    const appDanger = named.some((s) => tools.planner.some((t) => t.risk === 'dangerous' && t.name.startsWith(`${s.id}.`)))
+    if (BLOCKED.test(command) && !calDelete && !appDanger) {
+      const hint = named[0] ? ` ${named[0].name}에서 하려면 상단 '앱' 버튼에서 연결하고 '발송·삭제' 권한을 켜세요.` : ''
+      const run = await runs.create(userId, { ...base, intent: 'unsupported', status: 'rejected', steps: [], report: `이 작업은 JARVIS가 실행할 수 없습니다. 지금 실행할 수 있는 것은 프로젝트·작업 조회, 작업 등록, 작업 상태 변경과 연결된 앱의 기능(예: Gmail 조회·초안·승인 후 발송)입니다. (삭제, 외부 전송, 파일, 코드 실행, 기기 제어는 허용되지 않습니다.)${hint}` })
       return { kind: 'run', run }
     }
     if (MAIL_SEND.test(command) && !tools.planner.some((t) => t.name.endsWith('.send_mail'))) {
@@ -573,6 +619,7 @@ export function createActions(opts: {
       raw = await generateJson(
       PLANNER_PROMPT,
       [
+        `[오늘] ${seoulNow(opts.now?.() ?? new Date())}, Asia/Seoul`,
         `[도구]\n${tools.planner.map((t) => `- ${t.spec}`).join('\n') || '(없음)'}`,
         `[연결 안 된 앱] ${tools.off.join(', ') || '(없음)'}`,
         `[프로젝트] ${projects.map((p) => `${p.name}(${PROJECT_STATUS_KO[p.status] ?? p.status})`).join(', ') || '(없음)'}`,

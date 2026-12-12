@@ -44,9 +44,29 @@ powershell -ExecutionPolicy Bypass -File scripts\gmail-test.ps1
 ```
 조회·검색·읽기·초안 작성까지만 테스트하며 메일은 발송하지 않습니다. 출력 결과를 Claude에게 보내 주세요.
 
+## 7. Google Calendar (같은 프로젝트, 추가 환경변수 없음)
+1. **API 및 서비스 → 라이브러리** → `Google Calendar API` 검색 → **사용** (무료)
+2. **OAuth 동의 화면 → 데이터 액세스 → 범위 추가**: `calendar.events.readonly`, `calendar.events`
+3. JARVIS 상단 '앱' 버튼 → Google Calendar 연결. 이미 Gmail에 로그인했어도 캘린더 권한 승인 화면이 한 번 더 나옵니다(기존 Gmail 권한은 유지).
+
+권한: 조회 → `calendar.events.readonly`, 등록·삭제 → `calendar.events`. 기본(primary) 캘린더만 쓰고, 참석자를 넣지 않으며 초대 메일도 보내지 않습니다(`sendUpdates=none`).
+삭제는 화면 버튼 승인 후에만 실행되고, 제목이 맞는 다가오는 일정이 정확히 1개일 때만 지웁니다(0개·여러 개면 삭제하지 않음). 다른 사람이 만든 일정(초대받은 일정)은 지우지 않습니다.
+시간은 한국 시간(Asia/Seoul) 기준입니다.
+
+## 8. 다른 Google 앱 (같은 프로젝트, 추가 환경변수 없음)
+각 앱마다 **API 및 서비스 → 라이브러리**에서 API를 **사용**으로 바꾸고, **OAuth 동의 화면 → 데이터 액세스**에 범위를 추가하세요. 모두 무료입니다.
+JARVIS에서 앱을 연결하거나 권한을 켤 때마다 Google 승인 화면이 한 번 나오며, 이전에 승인한 권한은 유지됩니다.
+
+| 앱 | 사용할 API | 범위 (조회 / 작성 / 발송·삭제) | 참고 |
+|---|---|---|---|
+| Google Drive | Google Drive API | `drive.metadata.readonly` / - / `drive.file` | 조회는 이름·링크만. 업로드·휴지통 이동·공유는 JARVIS가 만든 파일에만, 승인 후 실행 |
+| Google Docs | Google Docs API (+ Drive API) | `documents.readonly` + `drive.metadata.readonly` / `drive.file` / - | 읽기는 이름 또는 링크로. 작성은 새 문서, 내용 추가는 JARVIS가 만든 문서만 |
+
 ## API (서버, `x-access-token` 필요)
 - `GET /api/connectors/status` – Google 설정 여부, 토큰 저장 방식
 - `POST /api/connectors/gmail/connect` `{ "scopes": ["read"] }` – 로그인 필요 시 `{ ok:false, code:"auth_required", authUrl }`
 - `POST /api/connectors/gmail/permissions` `{ "grant": ["write"] }`
 - `POST /api/connectors/execute` `{ "connector":"gmail", "capability":"search_mail", "args":{ "query":"is:unread", "max":5 } }`
   - `read_mail {id}`, `draft_mail {to, subject, body}`, `send_mail {to, subject, body}` (승인 대기 → `/api/connectors/calls/:callId/approve`)
+- `POST /api/connectors/execute` `{ "connector":"google-calendar", "capability":"list_events", "args":{ "from":"2026-12-08", "to":"2026-12-08" } }`
+  - `create_event {summary, start, end?, description?, location?}`, `delete_event {query, date?}` 또는 `{id}` (승인 대기)

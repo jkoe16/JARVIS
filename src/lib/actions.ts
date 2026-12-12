@@ -33,6 +33,9 @@ export const RUN_STATUS_KO: Record<ActionRun['status'], string> = {
  * Cheap local check so only task-like commands go to the planner (saves free AI quota).
  * Anything the planner decides is not a task falls back to normal chat.
  */
+/** App names that send a command to the task engine (with a verb). Extend when a connector is added. */
+const APP_WORDS = /(구글드라이브|드라이브|drive|구글문서|구글독스|docs|문서)/i
+
 export function looksLikeAction(text: string): boolean {
   const t = text.replace(/\s+/g, '')
   if (/어떻게|방법|왜|추천|조언/.test(t)) return false
@@ -48,7 +51,15 @@ export function looksLikeAction(text: string): boolean {
   const mail =
     /(메일|이메일|지메일|gmail|편지함|받은편지)/i.test(t) &&
     /(확인|읽어|보여|검색|찾아|알려|왔|온거|있어|있나|초안|써줘|작성|보내|발송|답장)/.test(t)
-  return (subject && verb) || statusChange || mail
+  // Calendar (Google Calendar connector): "내일 일정 알려줘", "금요일 3시에 치과 일정 잡아줘".
+  const calendar =
+    /(일정|캘린더|스케줄|약속)/.test(t) &&
+    /(알려|보여|확인|잡아|등록|추가|만들어|있어|뭐야|삭제|취소)/.test(t)
+  // Other connected apps: an app name plus a verb ("드라이브에서 보고서 찾아줘", "노션 페이지 검색해줘").
+  const app =
+    APP_WORDS.test(t) &&
+    /(찾아|검색|보여|알려|확인|읽어|열어|조회|목록|만들어|작성|추가|등록|올려|업로드|저장|수정|바꿔|삭제|지워|공유|보내|전송|남겨|달아)/.test(t)
+  return (subject && verb) || statusChange || mail || calendar || app
 }
 
 export class ActionError extends Error {

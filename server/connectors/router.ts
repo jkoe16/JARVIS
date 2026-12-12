@@ -1,6 +1,9 @@
 import { Router, type Request, type Response } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { catalogConnectors } from './catalog.js'
+import { calendarConnector } from './google/calendar.js'
+import { docsConnector } from './google/docs.js'
+import { driveConnector } from './google/drive.js'
 import { gmailConnector } from './google/gmail.js'
 import { GoogleOAuth } from './google/oauth.js'
 import { ConnectorManager } from './manager.js'
@@ -29,7 +32,11 @@ export function createConnectors(opts: { db?: SupabaseClient | null } = {}) {
   const tokenKey = process.env.CONNECTOR_TOKEN_KEY || ''
   const tokens = opts.db && tokenKey.length >= 16 ? supabaseTokenStore(opts.db, tokenKey) : memoryTokenStore()
   const google = new GoogleOAuth(tokens)
+  // One Google login covers every Google app: GoogleOAuth asks for the scopes already granted plus the new ones.
   manager.register(gmailConnector(google), { replace: true })
+  manager.register(calendarConnector(google), { replace: true })
+  manager.register(driveConnector(google), { replace: true })
+  manager.register(docsConnector(google), { replace: true })
 
   const publicRouter = Router()
   publicRouter.get('/oauth/google/callback', async (req, res) => {
