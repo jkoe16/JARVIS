@@ -59,7 +59,9 @@ export function looksLikeAction(text: string): boolean {
   const app =
     APP_WORDS.test(t) &&
     /(찾아|검색|보여|알려|확인|읽어|열어|조회|목록|만들어|작성|추가|등록|올려|업로드|저장|수정|바꿔|삭제|지워|공유|보내|전송|남겨|달아)/.test(t)
-  return (subject && verb) || statusChange || mail || calendar || app
+  // Daily briefing: "오늘 브리핑", "브리핑해줘", "하루 요약" (today's events, unread mail and open tasks at once).
+  const briefing = /(브리핑|하루요약|오늘요약|일일요약)/.test(t)
+  return (subject && verb) || statusChange || mail || calendar || app || briefing
 }
 
 export class ActionError extends Error {
@@ -116,7 +118,9 @@ export function spokenSummary(run: ActionRun): string {
   }
   const lines = run.report.split('\n').filter((l) => !l.startsWith('승인 방식'))
   const head = clean(lines[0] ?? '')
-  const items = run.steps.flatMap((s) => (s.result?.summary ?? '').split('\n')).map(clean).filter(Boolean)
-  const body = items.length > 3 ? `${items.slice(0, 3).join('. ')}. 외 ${items.length - 3}개` : items.join('. ')
+  const itemsOf = (s: ActionStep) => (s.result?.summary ?? '').split('\n').map(clean).filter(Boolean)
+  const cut = (items: string[], n: number) => (items.length > n ? `${items.slice(0, n).join('. ')}. 외 ${items.length - n}개` : items.join('. '))
+  // Several steps (a briefing): a little from each step, so mail and tasks aren't cut off by a long calendar.
+  const body = run.steps.length > 1 ? run.steps.map((s) => cut(itemsOf(s), 2)).filter(Boolean).join('. ') : cut(run.steps.flatMap(itemsOf), 3)
   return [head, body].filter(Boolean).join('. ') || RUN_STATUS_KO[run.status]
 }
