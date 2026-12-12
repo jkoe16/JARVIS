@@ -343,6 +343,9 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · 일정 확인은 google-calendar.list_events. 하루만이면 from과 to에 같은 날짜. 날짜 말이 없으면 from, to를 비운다 (오늘부터 7일).
   · 일정 등록은 google-calendar.create_event. 시간을 말하지 않았으면 start에 날짜만 쓴다 (종일). 끝 시간을 말하지 않았으면 end를 비운다 (1시간). 참석자 초대는 하지 않는다.
   · 일정 삭제는 사용자가 "삭제", "지워", "취소"라고 할 때만 google-calendar.delete_event에 query(일정 제목)와 아는 경우 date로 계획한다.
+- 뉴스([도구]에 naver-news.* 가 있을 때):
+  · 뉴스 찾기는 naver-news.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스"만 말하면 네이버 검색은 주제가 필요하므로 intent "clarify", message "어떤 주제의 뉴스를 찾을까요?".
+  · 기본은 최신순(sort 생략). "관련 있는", "정확한"이라고 하면 sort "relevance". 개수를 말하면 max에 쓴다.
 - 브리핑("오늘 브리핑", "브리핑해줘", "하루 요약", "아침 브리핑"):
   · [도구]에 있는 조회 도구만으로 한 번에 계획한다. 아래 중 [도구]에 있는 것만, 이 순서로 쓴다.
     google-calendar.list_events (from과 to에 [오늘] 날짜) → gmail.search_mail {"query":"is:unread newer_than:1d","max":5} → [현재 프로젝트]가 있으면 list_tasks {"project": [현재 프로젝트], "status":"open"}, 없으면 list_projects.
@@ -370,6 +373,8 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 예시 (Google Calendar가 연결되어 있고 [오늘]이 2026-12-07 (월)일 때):
 - "내일 일정 알려줘" → {"intent":"action","goal":"내일 일정 확인","steps":[{"tool":"google-calendar.list_events","args":{"from":"2026-12-08","to":"2026-12-08"}}]}
 - "금요일 3시에 치과 일정 잡아줘" → {"intent":"action","goal":"치과 일정 등록","steps":[{"tool":"google-calendar.create_event","args":{"summary":"치과","start":"2026-12-11T15:00"}}]}
+예시 (네이버 뉴스가 연결되어 있을 때):
+- "인공지능 뉴스 3개 알려줘" → {"intent":"action","goal":"인공지능 뉴스","steps":[{"tool":"naver-news.search_news","args":{"query":"인공지능","max":3}}]}
 예시 (Google Calendar와 Gmail이 연결되어 있고 [오늘]이 2026-12-07 (월), [현재 프로젝트]가 "앱"일 때):
 - "오늘 브리핑" → {"intent":"action","goal":"오늘 브리핑","steps":[{"tool":"google-calendar.list_events","args":{"from":"2026-12-07","to":"2026-12-07"}},{"tool":"gmail.search_mail","args":{"query":"is:unread newer_than:1d","max":5}},{"tool":"list_tasks","args":{"project":"앱","status":"open"}}]}`
 
