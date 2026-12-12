@@ -129,17 +129,24 @@ export const TOOLS: Tool[] = [
     name: 'list_tasks',
     label: '작업 목록 조회',
     risk: 'read',
-    spec: 'list_tasks {"project": "프로젝트 이름", "status": "todo|doing|done|on_hold (선택)"} — 프로젝트의 작업 목록',
+    spec: 'list_tasks {"project": "프로젝트 이름", "status": "todo|doing|done|on_hold|open (선택, open은 완료 안 된 작업 전부)"} — 프로젝트의 작업 목록',
     async check(ctx, args) {
       const r = await resolveProject(ctx, args.project)
       if ('error' in r) return { ok: false, error: r.error }
-      const status = args.status ? taskStatus(args.status) : null
-      if (args.status && !status) return { ok: false, error: `알 수 없는 상태입니다: ${String(args.status)}` }
-      return { ok: true, args: { projectId: r.project.id, project: r.project.name, status }, description: `'${r.project.name}' 작업 목록 조회${status ? ` (${TASK_STATUS_KO[status]})` : ''}` }
+      const open = norm(String(args.status ?? '')) === 'open'
+      const status = args.status && !open ? taskStatus(args.status) : null
+      if (args.status && !open && !status) return { ok: false, error: `알 수 없는 상태입니다: ${String(args.status)}` }
+      return {
+        ok: true,
+        args: { projectId: r.project.id, project: r.project.name, status: open ? 'open' : status },
+        description: `'${r.project.name}' 작업 목록 조회${open ? ' (남은 작업)' : status ? ` (${TASK_STATUS_KO[status]})` : ''}`,
+      }
     },
     async run(ctx, args) {
-      const tasks = (await ctx.store.listTasks(ctx.userId, String(args.projectId))).filter((t) => !args.status || t.status === args.status)
-      if (!tasks.length) return { summary: `'${args.project}'에 ${args.status ? `${TASK_STATUS_KO[args.status as TaskStatus]} ` : ''}작업이 없습니다.`, changed: false, data: [] }
+      const keep = (t: { status: TaskStatus }) => !args.status || (args.status === 'open' ? t.status !== 'done' : t.status === args.status)
+      const tasks = (await ctx.store.listTasks(ctx.userId, String(args.projectId))).filter(keep)
+      const what = args.status === 'open' ? '남은 ' : args.status ? `${TASK_STATUS_KO[args.status as TaskStatus]} ` : ''
+      if (!tasks.length) return { summary: `'${args.project}'에 ${what}작업이 없습니다.`, changed: false, data: [] }
       return { summary: tasks.map((t) => `· [${TASK_STATUS_KO[t.status]}] ${t.title}`).join('\n'), changed: false, data: tasks.map((t) => ({ title: t.title, status: t.status })) }
     },
   },
@@ -336,6 +343,11 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · 일정 확인은 google-calendar.list_events. 하루만이면 from과 to에 같은 날짜. 날짜 말이 없으면 from, to를 비운다 (오늘부터 7일).
   · 일정 등록은 google-calendar.create_event. 시간을 말하지 않았으면 start에 날짜만 쓴다 (종일). 끝 시간을 말하지 않았으면 end를 비운다 (1시간). 참석자 초대는 하지 않는다.
   · 일정 삭제는 사용자가 "삭제", "지워", "취소"라고 할 때만 google-calendar.delete_event에 query(일정 제목)와 아는 경우 date로 계획한다.
+- 브리핑("오늘 브리핑", "브리핑해줘", "하루 요약", "아침 브리핑"):
+  · [도구]에 있는 조회 도구만으로 한 번에 계획한다. 아래 중 [도구]에 있는 것만, 이 순서로 쓴다.
+    google-calendar.list_events (from과 to에 [오늘] 날짜) → gmail.search_mail {"query":"is:unread newer_than:1d","max":5} → [현재 프로젝트]가 있으면 list_tasks {"project": [현재 프로젝트], "status":"open"}, 없으면 list_projects.
+  · 브리핑에는 등록·삭제·발송 도구를 쓰지 않는다. [연결 안 된 앱]이 있어도 연결된 것만으로 계획한다.
+  · 쓸 수 있는 조회 도구가 하나도 없으면 intent "unsupported", message에 "브리핑할 앱이 연결되어 있지 않습니다. 상단 '앱' 버튼에서 Google Calendar나 Gmail을 연결하세요."
 - [연결 안 된 앱]에 있는 앱이나 기능이 필요한 요청이면 intent "unsupported", message에 "<앱>이 연결되어 있지 않습니다(또는 <기능> 권한이 꺼져 있습니다). 상단 '앱' 버튼에서 연결하세요."
 - 연결된 앱 도구(이름이 "앱.기능" 형태)로 할 수 있는 일이면 그 도구를 쓴다. 인자는 [도구]의 설명을 따르고, 모르는 값(이메일, ID, 채널 등)은 지어내지 말고 intent "clarify"로 묻는다.
 - 삭제·업로드·공유·전송·댓글 같은 위험한 앱 도구는 사용자가 그 동작을 분명히 말했을 때만 쓴다.
@@ -357,7 +369,9 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 - "a@b.com에 내일 회의 2시로 변경됐다고 초안 써줘" → {"intent":"action","goal":"회의 변경 안내 초안","steps":[{"tool":"gmail.draft_mail","args":{"to":"a@b.com","subject":"내일 회의 시간 변경 안내","body":"안녕하세요.\\n내일 회의 시간이 2시로 변경되었습니다.\\n감사합니다."}}]}
 예시 (Google Calendar가 연결되어 있고 [오늘]이 2026-12-07 (월)일 때):
 - "내일 일정 알려줘" → {"intent":"action","goal":"내일 일정 확인","steps":[{"tool":"google-calendar.list_events","args":{"from":"2026-12-08","to":"2026-12-08"}}]}
-- "금요일 3시에 치과 일정 잡아줘" → {"intent":"action","goal":"치과 일정 등록","steps":[{"tool":"google-calendar.create_event","args":{"summary":"치과","start":"2026-12-11T15:00"}}]}`
+- "금요일 3시에 치과 일정 잡아줘" → {"intent":"action","goal":"치과 일정 등록","steps":[{"tool":"google-calendar.create_event","args":{"summary":"치과","start":"2026-12-11T15:00"}}]}
+예시 (Google Calendar와 Gmail이 연결되어 있고 [오늘]이 2026-12-07 (월), [현재 프로젝트]가 "앱"일 때):
+- "오늘 브리핑" → {"intent":"action","goal":"오늘 브리핑","steps":[{"tool":"google-calendar.list_events","args":{"from":"2026-12-07","to":"2026-12-07"}},{"tool":"gmail.search_mail","args":{"query":"is:unread newer_than:1d","max":5}},{"tool":"list_tasks","args":{"project":"앱","status":"open"}}]}`
 
 export interface RunStore {
   persistent: boolean
@@ -546,7 +560,13 @@ export function createActions(opts: {
     const tools = toolsFor(userId).all
     let failed = false
     for (const step of run.steps) {
-      if (failed) {
+      // Checked at planning and already failed (read-only plans only, e.g. one app of a briefing).
+      if (step.result?.status === 'failed') {
+        failed = true
+        continue
+      }
+      // After a failure nothing else is changed, but reads still run so a briefing reports the apps that work.
+      if (failed && step.risk !== 'read') {
         step.result = { status: 'skipped', summary: '앞 단계 실패로 실행하지 않음' }
         continue
       }
@@ -649,6 +669,7 @@ export function createActions(opts: {
     }
     const steps: Step[] = []
     const errors: string[] = []
+    const failedReads: Step[] = []
     for (const s of p.steps.slice(0, MAX_STEPS)) {
       // An app capability that exists but isn't usable goes through its check, which says why (not connected / permission off).
       const tool = allowed.get(s.tool) ?? (s.tool.includes('.') ? tools.all.get(s.tool) : undefined)
@@ -663,11 +684,19 @@ export function createActions(opts: {
       // A status change for a task that an earlier step of this plan creates is checked again right before it runs.
       const earlier = tool.name === 'set_task_status' && !c.ok ? dependsOnEarlier(steps, { ...s.args, project: args.project }) : null
       if (earlier) steps.push({ tool: tool.name, label: tool.label, risk: tool.risk, args: { project: earlier.project, task: earlier.title, status: s.args.status }, description: `'${earlier.project}'의 '${earlier.title}' 상태 변경: → ${TASK_STATUS_KO[taskStatus(s.args.status) ?? 'todo']} (앞 단계에서 등록한 뒤)`, result: { status: 'pending' } })
-      else if (!c.ok) errors.push(`${tool.label}: ${c.error}`)
-      else steps.push({ tool: tool.name, label: tool.label, risk: tool.risk, args: c.args, description: c.description, ...(c.note ? { note: c.note } : {}), result: { status: 'pending' } })
+      else if (!c.ok) {
+        errors.push(`${tool.label}: ${c.error}`)
+        if (tool.risk === 'read') failedReads.push({ tool: tool.name, label: tool.label, risk: tool.risk, args, description: tool.label, result: { status: 'failed', summary: c.error } })
+      } else steps.push({ tool: tool.name, label: tool.label, risk: tool.risk, args: c.args, description: c.description, ...(c.note ? { note: c.note } : {}), result: { status: 'pending' } })
     }
     // Same step twice in one plan runs once.
     const unique = steps.filter((s, i) => steps.findIndex((x) => x.tool === s.tool && JSON.stringify(x.args) === JSON.stringify(s.args)) === i)
+    // Read-only plan (a briefing) where only some reads failed their check: run the rest and report the failures.
+    const readOnly = steps.every((x) => x.risk === 'read')
+    if (errors.length && readOnly && unique.length && failedReads.length === errors.length) {
+      const run = await runs.create(userId, { ...base, goal: p.goal, status: 'running', needs_approval: false, steps: [...unique, ...failedReads] })
+      return { kind: 'run', run: await execute(userId, run) }
+    }
     if (errors.length) {
       const run = await runs.create(userId, { ...base, goal: p.goal, status: 'rejected', steps: unique, report: `실행하지 않았습니다.\n${errors.map((e) => `✗ ${e}`).join('\n')}` })
       return { kind: 'run', run }
