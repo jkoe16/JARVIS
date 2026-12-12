@@ -7,6 +7,7 @@ import { useVoice } from './lib/voice'
 import HoloAvatar from './HoloAvatar'
 import ActionCard from './ActionCard'
 import { ActionError, actionsApi, looksLikeAction, matchApproval, runText, spokenSummary, type ActionRun } from './lib/actions'
+import { askNotificationPermission, koreanWhen, notify, useReminders } from './lib/reminders'
 
 type ChatItem = Message & { action?: ActionRun }
 
@@ -85,6 +86,14 @@ export default function App() {
   voice.setOnWake(() => setAvatarOn(true)) // "자비스" brings the hologram up (not saved as a setting)
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Reminders: fire the due ones while this page is open (notification + chat line + voice, even if voice output is off).
+  const reminders = useReminders((r, late) => {
+    const line = late ? `놓친 알림 (${koreanWhen(r.due_at)}): ${r.text}` : `알림: ${r.text}`
+    notify('JARVIS 알림', line, r.id)
+    setMessages((prev) => [...prev, { role: 'assistant', content: line }])
+    voice.speak(late ? `놓친 알림이 있어요. ${r.text}` : `알림이에요. ${r.text}`, { force: true })
+  })
 
   // Reconnect apps the user connected before (the server forgets connections when it restarts; the login may still be valid).
   useEffect(() => {
@@ -179,6 +188,9 @@ export default function App() {
 
   /** Approve or cancel a planned task run (the server runs it at most once). */
   async function decide(id: string, kind: 'approve' | 'cancel', via: 'button' | 'voice' = 'button') {
+    // Ask for notification permission while still inside the click (browsers ignore it later), once.
+    const planned = messages.find((m) => m.action?.id === id)?.action
+    if (kind === 'approve' && planned?.steps.some((s) => s.tool === 'add_reminder')) askNotificationPermission()
     let run: ActionRun | undefined
     try {
       run = (kind === 'approve' ? await actionsApi.approve(id, via) : await actionsApi.cancel(id)).run
@@ -192,6 +204,9 @@ export default function App() {
     if (!run) return
     const done = run
     setMessages((prev) => prev.map((m) => (m.action?.id === id ? { ...m, content: runText(done), action: done } : m)))
+    if (done.steps.some((s) => s.tool === 'add_reminder' || s.tool === 'cancel_reminder')) {
+      void reminders.refresh()
+    }
     if (done.status === 'pending') return // refused (e.g. voice approval too late): card stays for the button
     voice.onReply(kind === 'cancel' ? '취소했어요. 아무것도 바뀌지 않았어요.' : spokenSummary(done))
   }

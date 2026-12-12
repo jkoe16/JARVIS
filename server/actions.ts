@@ -343,6 +343,10 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · 일정 확인은 google-calendar.list_events. 하루만이면 from과 to에 같은 날짜. 날짜 말이 없으면 from, to를 비운다 (오늘부터 7일).
   · 일정 등록은 google-calendar.create_event. 시간을 말하지 않았으면 start에 날짜만 쓴다 (종일). 끝 시간을 말하지 않았으면 end를 비운다 (1시간). 참석자 초대는 하지 않는다.
   · 일정 삭제는 사용자가 "삭제", "지워", "취소"라고 할 때만 google-calendar.delete_event에 query(일정 제목)와 아는 경우 date로 계획한다.
+- 알림([도구]에 add_reminder가 있을 때. "알려줘", "깨워줘", "리마인드"가 시간과 함께 나오면 알림이다):
+  · "30분 뒤", "2시간 후"처럼 상대 시간이면 in_minutes(분)만 쓴다 (2시간 = 120). 시각을 말하면 at에 YYYY-MM-DDTHH:mm (한국 시간)을 [오늘] 기준으로 계산해 쓴다. 둘 다 쓰지 않는다.
+  · "내일 9시"처럼 오전·오후가 없으면 [오늘]의 지금 시간 이후 가장 가까운 시각으로 정한다. 시간을 말하지 않았으면 intent "clarify", message "몇 시에 알려 드릴까요?".
+  · text는 알릴 내용만 짧게 ("빨래 꺼내기"). 알림 목록은 list_reminders, 알림 취소는 cancel_reminder {"text": 알림 내용}.
 - 뉴스([도구]에 naver-news.* 가 있을 때):
   · 뉴스 찾기는 naver-news.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스"만 말하면 네이버 검색은 주제가 필요하므로 intent "clarify", message "어떤 주제의 뉴스를 찾을까요?".
   · 기본은 최신순(sort 생략). "관련 있는", "정확한"이라고 하면 sort "relevance". 개수를 말하면 max에 쓴다.
@@ -373,6 +377,9 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 예시 (Google Calendar가 연결되어 있고 [오늘]이 2026-12-07 (월)일 때):
 - "내일 일정 알려줘" → {"intent":"action","goal":"내일 일정 확인","steps":[{"tool":"google-calendar.list_events","args":{"from":"2026-12-08","to":"2026-12-08"}}]}
 - "금요일 3시에 치과 일정 잡아줘" → {"intent":"action","goal":"치과 일정 등록","steps":[{"tool":"google-calendar.create_event","args":{"summary":"치과","start":"2026-12-11T15:00"}}]}
+예시 ([오늘]이 2026-12-07 (월) 10:00일 때):
+- "30분 뒤에 빨래 꺼내라고 알려줘" → {"intent":"action","goal":"빨래 알림","steps":[{"tool":"add_reminder","args":{"text":"빨래 꺼내기","in_minutes":30}}]}
+- "내일 아침 9시에 회의 준비 알려줘" → {"intent":"action","goal":"회의 준비 알림","steps":[{"tool":"add_reminder","args":{"text":"회의 준비","at":"2026-12-08T09:00"}}]}
 예시 (네이버 뉴스가 연결되어 있을 때):
 - "인공지능 뉴스 3개 알려줘" → {"intent":"action","goal":"인공지능 뉴스","steps":[{"tool":"naver-news.search_news","args":{"query":"인공지능","max":3}}]}
 예시 (Google Calendar와 Gmail이 연결되어 있고 [오늘]이 2026-12-07 (월), [현재 프로젝트]가 "앱"일 때):
@@ -511,6 +518,8 @@ export function createActions(opts: {
   connectorModes?: ConnectorMode[]
   /** Clock for the planner's [오늘] line (tests). */
   now?: () => Date
+  /** More allowlisted tools that don't need the project DB (e.g. reminders). */
+  extraTools?: Tool[]
 }) {
   const { store, generateJson, connectors } = opts
   const connectorModes = opts.connectorModes ?? ['real']
@@ -527,7 +536,7 @@ export function createActions(opts: {
     const appTools = apps.flatMap((a) =>
       a.capabilities.map((cap) => ({ usable: a.state === 'connected' && a.grantedScopes.includes(cap.scope), tool: connectorTool(connectors!, a.id, a.name, cap) })),
     )
-    const base = store ? TOOLS : []
+    const base = [...(store ? TOOLS : []), ...(opts.extraTools ?? [])]
     const off = apps.flatMap((a) =>
       a.state !== 'connected'
         ? [`${a.name} (${a.capabilities.map((c) => c.label).join(', ')})`]
@@ -748,7 +757,7 @@ export function createActions(opts: {
   const router = Router()
   const handle = (fn: (req: Request, res: Response, userId: string) => Promise<unknown>) => async (req: Request, res: Response) => {
     // Project tools need Supabase; app tools (Gmail...) work without it.
-    if (!store && !connectors) {
+    if (!store && !connectors && !opts.extraTools?.length) {
       res.status(503).json({ error: '작업 실행에는 Supabase 설정이 필요합니다 (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).' })
       return
     }
