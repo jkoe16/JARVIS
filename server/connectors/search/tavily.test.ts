@@ -39,14 +39,39 @@ test('웹 검색: 무료 한도(432, 433, 429)를 넘으면 한도 안내, 재�
 })
 
 test('뉴스 검색: 최근 7일 뉴스만, 제목·한국 시간·링크를 보여준다', async () => {
-  const s = setup({ json: { results: [{ title: 'AI 새 소식', url: 'https://news.example.com/1', published_date: 'Sat, 12 Dec 2026 08:53:00 GMT' }, { title: '날짜 없음', url: 'https://news.example.com/2' }] } })
+  const s = setup({ json: { results: [{ title: 'AI 새 소식', url: 'https://news.example.com/view/100001', published_date: 'Sat, 12 Dec 2026 08:53:00 GMT' }, { title: '날짜 없음', url: 'https://news.example.com/view/100002' }] } })
   await s.m.connect(U, 'web-search')
   const r = await run(s.m, 'web-search', 'search_news', { query: '인공지능', max: 3 })
-  assert.equal((r as { summary: string }).summary, "'인공지능' 뉴스 2개\n· AI 새 소식 (12/12(토) 17:53)\n  https://news.example.com/1\n· 날짜 없음\n  https://news.example.com/2")
+  assert.equal((r as { summary: string }).summary, "'인공지능' 뉴스 2개\n· AI 새 소식 (12/12(토) 17:53)\n  https://news.example.com/view/100001\n· 날짜 없음\n  https://news.example.com/view/100002")
   const body = JSON.parse(s.calls[0].body)
   assert.equal(body.topic, 'news')
   assert.equal(body.time_range, 'week')
   assert.equal(body.search_depth, 'basic') // 1 credit
-  assert.equal(body.max_results, 3)
-  assert.equal((await run(s.m, 'web-search', 'search_news', {})).code, 'invalid_args')
+  assert.equal(body.max_results, 20) // same price as 3; leaves enough after the filter
+  assert.equal(body.filter_by_published_date, true)
+})
+
+test('뉴스 검색: 언론사 첫 화면·목록·백과사전과 같은 제목은 빼고 기사만, 말한 개수까지', async () => {
+  const urls = [
+    'https://www.ktv.go.kr/news/latest/list', 'https://www.yna.co.kr/theme/breaknews-history', 'https://www.donga.com/news/List', 'https://www.newsis.com',
+    'https://news.example.com/list?date=20261213', 'https://namu.wiki/w/%EA%B0%95%EC%9D%B8%EA%B3%B5', 'https://ko.wikipedia.org/wiki/123456',
+    'https://www.hani.co.kr/arti/science/future/1291563.html', 'https://www.joongang.co.kr/article/25486355', 'https://www.yna.co.kr/view/AKR20261212012300017',
+    'https://www.ktv.go.kr/news/view?content_id=712345', 'https://example.com/tech/openai-ships-a-new-model', 'https://www.bbc.com/news/articles/c4g8zk2lwq9o',
+  ]
+  const s = setup({ json: { results: [...urls.map((url, i) => ({ title: `제목 ${i}`, url })), { title: '제목 7', url: 'https://copy.example.com/view/999999' }] } })
+  await s.m.connect(U, 'web-search')
+  const links = async (max: number) => ((await run(s.m, 'web-search', 'search_news', { query: 'AI', max })) as { data: { items: { link: string }[] } }).data.items.map((i) => i.link)
+  assert.deepEqual(await links(10), urls.slice(7))
+  assert.deepEqual(await links(2), urls.slice(7, 9))
+  assert.ok(JSON.parse(s.calls[0].body).exclude_domains.includes('namu.wiki'))
+})
+
+test('뉴스 검색: 주제가 없으면 주요 언론사의 최근 하루 기사', async () => {
+  const s = setup({ json: { results: [{ title: '기사', url: 'https://www.yna.co.kr/view/AKR20261212012300017' }] } })
+  await s.m.connect(U, 'web-search')
+  const r = await run(s.m, 'web-search', 'search_news', {})
+  assert.match((r as { summary: string }).summary, /^오늘의 주요 뉴스 1개\n/)
+  const body = JSON.parse(s.calls[0].body)
+  assert.equal(body.time_range, 'day')
+  assert.ok(body.include_domains.includes('yna.co.kr'))
 })

@@ -12,6 +12,22 @@ const NOT_CONFIGURED = '웹 검색 API 키가 설정되지 않았습니다. 서�
 type Env = Record<string, string | undefined>
 type SearchResponse = { answer?: string; results?: { title?: string; url?: string; content?: string; published_date?: string }[] }
 
+/** Encyclopedias and communities that the news search returns as if they were articles. */
+const NOT_NEWS = ['namu.wiki', 'wikipedia.org', 'youtube.com', 'dcinside.com', 'fmkorea.com']
+/** Used when no topic is given: without this, "today's news" finds the front pages of news sites. */
+const PRESS = ['yna.co.kr', 'newsis.com', 'news1.kr', 'kbs.co.kr', 'imbc.com', 'sbs.co.kr', 'ytn.co.kr', 'jtbc.co.kr', 'hani.co.kr', 'khan.co.kr', 'joongang.co.kr', 'donga.com', 'chosun.com', 'hankookilbo.com', 'mk.co.kr', 'hankyung.com']
+
+/** A single article has an id, a date or a long title in its address. Front pages and lists do not. */
+function isArticle(link: string): boolean {
+  if (!link) return false
+  const u = new URL(link)
+  if (NOT_NEWS.some((d) => u.hostname === d || u.hostname.endsWith(`.${d}`))) return false
+  const parts = u.pathname.split('/').filter(Boolean)
+  const last = parts.at(-1) ?? ''
+  if (/^(list|index|main|home|search|section|latest)(\.\w+)?$/i.test(last)) return false
+  return /\d{5,}/.test(u.pathname + u.search) || last.split('-').length >= 4 || (parts.includes('articles') && last !== 'articles')
+}
+
 export function tavilyConnector(fetchFn: typeof fetch = fetch, env: Env = process.env): AppConnector {
   const key = () => (env.TAVILY_API_KEY ?? '').trim()
   async function search(ctx: ConnectorContext, query: string, max: number, options: Record<string, unknown>) {
@@ -38,7 +54,7 @@ export function tavilyConnector(fetchFn: typeof fetch = fetch, env: Env = proces
     caps: 'search_web:r:웹 검색 search_news:r:뉴스 검색',
     args: {
       search_web: { query: '검색어', max: '개수 (선택, 1~10, 기본 5)' },
-      search_news: { query: '뉴스 주제 (예: 인공지능, 주요 뉴스)', max: '개수 (선택, 1~10, 기본 5)' },
+      search_news: { query: '뉴스 주제 (선택, 예: 인공지능. 없으면 오늘의 주요 뉴스)', max: '개수 (선택, 1~10, 기본 5)' },
     },
     configured: () => (key() ? null : NOT_CONFIGURED),
     // 432: plan limit, 433: pay-as-you-go limit. Both mean "stop", never retry.
@@ -54,9 +70,11 @@ export function tavilyConnector(fetchFn: typeof fetch = fetch, env: Env = proces
       },
       async search_news(ctx, args) {
         const query = str(args.query, 400)
-        if (!query) return invalid('뉴스 주제가 필요합니다.')
-        const r = await search(ctx, query, int(args.max, 5, 1, 10), { topic: 'news', time_range: 'week' })
-        return { ok: true, summary: listSummary(`'${query}' 뉴스`, r.items, line), data: { items: r.items } }
+        // 20 results cost the same credit as 5, so ask for more and keep only articles.
+        const scope = query ? { time_range: 'week', exclude_domains: NOT_NEWS } : { time_range: 'day', include_domains: PRESS }
+        const r = await search(ctx, query || '정치 경제 사회 주요 소식', 20, { topic: 'news', filter_by_published_date: true, ...scope })
+        const items = r.items.filter((x, i, all) => isArticle(x.link) && all.findIndex((y) => y.title === x.title && isArticle(y.link)) === i).slice(0, int(args.max, 5, 1, 10))
+        return { ok: true, summary: listSummary(query ? `'${query}' 뉴스` : '오늘의 주요 뉴스', items, line), data: { items } }
       },
     },
   })
