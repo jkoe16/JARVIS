@@ -349,6 +349,7 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · text는 알릴 내용만 짧게 ("빨래 꺼내기"). 알림 목록은 list_reminders, 알림 취소는 cancel_reminder {"text": 알림 내용}.
 - 뉴스([도구]에 web-search.search_news가 있을 때): 뉴스·기사 찾기는 web-search.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스", "주요 뉴스"만 말하면 query를 생략한다 ({}). 개수를 말하면 max에 쓴다.
 - 웹 검색([도구]에 web-search.search_web이 있을 때): "검색해줘", "인터넷에서 찾아줘"는 web-search.search_web. query는 찾을 내용만 짧게 쓴다. 메일·파일·뉴스·영상·연락처처럼 다른 앱을 말했으면 그 앱의 도구를 쓴다.
+- 카카오톡([도구]에 kakaotalk.send_to_me가 있을 때): "카톡으로 보내줘", "나한테 카톡 보내줘"는 kakaotalk.send_to_me. 사용자 본인에게만 보낼 수 있다. 다른 사람에게 보내 달라고 하면 intent "unsupported", message "카카오톡은 나에게 보내기만 지원합니다.". text는 사용자가 말한 내용이다. 날씨·일정처럼 다른 도구로 조회한 결과를 보내 달라고 하면, 앞 단계 결과를 넣을 수 없으므로 intent "clarify", message "먼저 조회한 뒤, 보낼 내용을 말씀해 주세요.".
 - Google 할 일(google-tasks.*)은 사용자가 "구글 할 일", "구글 태스크"라고 말했을 때만 쓴다. 그냥 "작업", "할 일"은 프로젝트 작업 도구를 쓴다.
 - 날씨·미세먼지([도구]에 get_weather가 있을 때. "날씨", "기온", "비 와?", "우산 필요해?", "추워?", "미세먼지", "공기 어때", "마스크 써야 해?"):
   · 미세먼지·초미세먼지·공기 질문도 get_weather로 계획한다 (답에 미세먼지가 함께 나온다).

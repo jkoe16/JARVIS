@@ -19,6 +19,8 @@ export type ConnectResult = { ok: true; connector: Connector } | { ok: false; er
 /** complete: the login covers every permission the Google apps can use. */
 export type GoogleStatus = { configured: boolean; loggedIn: boolean; complete: boolean; tokenStorage: 'supabase' | 'memory' }
 
+export type KakaoStatus = { configured: boolean; loggedIn: boolean }
+
 export const SCOPE_KO: Record<Scope, string> = { read: '조회', write: '작성', dangerous: '발송·삭제' }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -31,9 +33,11 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const connectorsApi = {
   list: () => api<{ connectors: Connector[] }>('/connectors?mode=real'),
-  status: () => api<{ google: GoogleStatus; openToPublic?: boolean }>('/connectors/status'),
+  status: () => api<{ google: GoogleStatus; kakao?: KakaoStatus; openToPublic?: boolean }>('/connectors/status'),
   googleLogin: () => api<{ authUrl: string }>('/connectors/google/login', { method: 'POST' }),
   googleLogout: () => api<{ ok: boolean }>('/connectors/google/logout', { method: 'POST' }),
+  kakaoLogin: () => api<{ authUrl: string }>('/connectors/kakao/login', { method: 'POST' }),
+  kakaoLogout: () => api<{ ok: boolean }>('/connectors/kakao/logout', { method: 'POST' }),
   connect: (id: string, scopes: string[]) => api<ConnectResult>(`/connectors/${id}/connect`, { method: 'POST', body: JSON.stringify({ scopes }) }),
   disconnect: (id: string) => api<{ ok: boolean }>(`/connectors/${id}/disconnect`, { method: 'POST' }),
 }

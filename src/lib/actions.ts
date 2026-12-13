@@ -34,7 +34,7 @@ export const RUN_STATUS_KO: Record<ActionRun['status'], string> = {
  * Anything the planner decides is not a task falls back to normal chat.
  */
 /** App names that send a command to the task engine (with a verb). Extend when a connector is added. */
-const APP_WORDS = /(구글드라이브|드라이브|drive|구글문서|구글독스|docs|문서|시트|sheets|슬라이드|slides|발표자료|연락처|주소록|전화번호|구글태스크|구글할일|유튜브|youtube)/i
+const APP_WORDS = /(구글드라이브|드라이브|drive|구글문서|구글독스|docs|문서|시트|sheets|슬라이드|slides|발표자료|연락처|주소록|전화번호|구글태스크|구글할일|유튜브|youtube|카톡|카카오톡)/i
 
 export function looksLikeAction(text: string): boolean {
   const t = text.replace(/\s+/g, '')

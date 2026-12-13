@@ -12,6 +12,7 @@ import { SHEETS_SCOPES, sheetsConnector } from './google/sheets.js'
 import { SLIDES_SCOPES, slidesConnector } from './google/slides.js'
 import { TASKS_SCOPES, tasksConnector } from './google/tasks.js'
 import { youtubeConnector } from './google/youtube.js'
+import { KakaoOAuth, kakaoConnector } from './kakao/kakao.js'
 import { ConnectorManager } from './manager.js'
 import { mockConnector } from './mock.js'
 import { tavilyConnector } from './search/tavily.js'
@@ -30,7 +31,7 @@ const page = (title: string, text: string) =>
 
 /**
  * /api/connectors routes (router): mounted after the existing /api access-token check, so res.locals.userId is set.
- * /oauth/... routes (publicRouter): the browser comes back from Google here without the app token;
+ * /oauth/... routes (publicRouter): the browser comes back from Google or Kakao here without the app token;
  * the single-use OAuth state identifies the user.
  * Set CONNECTORS_MOCK=0 to hide the mock test app.
  * openToPublic: the server is on the internet without an access token. Anyone could then read a connected
@@ -55,6 +56,8 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   manager.register(contactsConnector(google), { replace: true })
   manager.register(tasksConnector(google), { replace: true })
   manager.register(youtubeConnector(), { replace: true })
+  const kakao = new KakaoOAuth(tokens)
+  manager.register(kakaoConnector(kakao), { replace: true })
   // API-key apps: keys come from server env (no login).
   // Naver search is left out on purpose: its terms forbid giving results to an AI and keeping them (docs/connectors-naver.md).
   manager.register(tavilyConnector())
@@ -67,20 +70,23 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   }
 
   const publicRouter = Router()
-  publicRouter.get('/oauth/google/callback', async (req, res) => {
-    res.set('Cache-Control', 'no-store')
-    const q = req.query
-    if (typeof q.error === 'string') return void res.status(400).send(page('연결 취소', `Google 승인이 완료되지 않았습니다 (${q.error}).`))
-    if (typeof q.code !== 'string' || typeof q.state !== 'string') return void res.status(400).send(page('잘못된 요청', '인증 정보가 없습니다.'))
-    try {
-      await google.handleCallback(q.code, q.state)
-      res.send(page('Google 연결 완료', '이 창을 닫고 JARVIS로 돌아가세요. Google 앱이 자동으로 연결됩니다.'))
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      console.error('[oauth:google]', msg)
-      res.status(400).send(page('연결 실패', msg === 'state_invalid' ? '승인 링크가 만료되었거나 이미 사용되었습니다. 다시 연결하세요.' : 'Google 토큰 발급에 실패했습니다. 서버 로그를 확인하세요.'))
-    }
-  })
+  const callback = (id: string, name: string, login: { handleCallback(code: string, state: string): Promise<unknown> }) =>
+    publicRouter.get(`/oauth/${id}/callback`, async (req, res) => {
+      res.set('Cache-Control', 'no-store')
+      const q = req.query
+      if (typeof q.error === 'string') return void res.status(400).send(page('연결 취소', `${name} 승인이 완료되지 않았습니다 (${q.error}).`))
+      if (typeof q.code !== 'string' || typeof q.state !== 'string') return void res.status(400).send(page('잘못된 요청', '인증 정보가 없습니다.'))
+      try {
+        await login.handleCallback(q.code, q.state)
+        res.send(page(`${name} 연결 완료`, `이 창을 닫고 JARVIS로 돌아가세요. ${name} 앱이 자동으로 연결됩니다.`))
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        console.error(`[oauth:${id}]`, msg)
+        res.status(400).send(page('연결 실패', msg === 'state_invalid' ? '승인 링크가 만료되었거나 이미 사용되었습니다. 다시 연결하세요.' : `${name} 토큰 발급에 실패했습니다. 서버 로그를 확인하세요.`))
+      }
+    })
+  callback('google', 'Google', google)
+  callback('kakao', '카카오', kakao)
 
   const router = Router()
   const uid = (res: Response): string => res.locals.userId
@@ -124,6 +130,7 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
           complete: GOOGLE_SCOPES.every((s) => granted.includes(s)),
           tokenStorage: tokens.persistent ? 'supabase' : 'memory',
         },
+        kakao: { configured: kakao.configured, loggedIn: await kakao.ready(uid(res)) },
         openToPublic: Boolean(opts.openToPublic),
       }
     }),
@@ -140,6 +147,21 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
     '/connectors/google/logout',
     wrap(async (_req, res) => {
       await google.revoke(uid(res))
+      return { ok: true }
+    }),
+  )
+  router.post(
+    '/connectors/kakao/login',
+    wrap((_req, res) => {
+      if (opts.openToPublic) return void res.status(403).json({ error: LOCK_FIRST })
+      if (!kakao.configured) return void res.status(400).json({ error: '카카오 연결 설정이 없습니다 (docs/connectors-kakao.md).' })
+      return { authUrl: kakao.authUrl(uid(res)) }
+    }),
+  )
+  router.post(
+    '/connectors/kakao/logout',
+    wrap(async (_req, res) => {
+      await kakao.logout(uid(res))
       return { ok: true }
     }),
   )

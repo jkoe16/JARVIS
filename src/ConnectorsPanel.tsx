@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { SCOPE_KO, connectorsApi, type Connector, type GoogleStatus, type Scope } from './lib/connectors'
+import { SCOPE_KO, connectorsApi, type Connector, type GoogleStatus, type KakaoStatus, type Scope } from './lib/connectors'
 
 const chip = 'shrink-0 whitespace-nowrap rounded-md border border-cyan-400/20 px-2.5 py-1 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10 disabled:opacity-40'
 const STATE_KO: Record<Connector['state'], [string, string]> = {
@@ -10,15 +10,16 @@ const STATE_KO: Record<Connector['state'], [string, string]> = {
 }
 
 /**
- * Apps turn themselves on (server: connectors/auto.ts): API-key apps when the key is set, Google apps after one login.
- * Here the user logs in to Google once, and turns apps or permissions off.
+ * Apps turn themselves on (server: connectors/auto.ts): API-key apps when the key is set, Google and Kakao apps after one login each.
+ * Here the user logs in once, and turns apps or permissions off.
  */
 export default function ConnectorsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [apps, setApps] = useState<Connector[]>([])
   const [google, setGoogle] = useState<GoogleStatus | null>(null)
+  const [kakao, setKakao] = useState<KakaoStatus | null>(null)
   const [openToPublic, setOpenToPublic] = useState(false)
   const [chosen, setChosen] = useState<Record<string, Scope[]>>({})
-  const [waiting, setWaiting] = useState(false) // the Google login tab is open
+  const [waiting, setWaiting] = useState(false) // a login tab is open
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -28,8 +29,9 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
       const [list, status] = await Promise.all([connectorsApi.list(), connectorsApi.status()])
       setApps(list.connectors)
       setGoogle(status.google)
+      setKakao(status.kakao ?? null)
       setOpenToPublic(Boolean(status.openToPublic))
-      if (status.google.complete) setWaiting(false)
+      if (status.google.complete && (!status.kakao?.configured || status.kakao.loggedIn)) setWaiting(false)
       setChosen(Object.fromEntries(list.connectors.map((c) => [c.id, (c.state === 'connected' ? c.grantedScopes : c.capabilities.map((x) => x.scope)) as Scope[]])))
     } catch (e) {
       setError(e instanceof Error ? e.message : '앱 목록을 불러오지 못했습니다.')
@@ -43,7 +45,7 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
     void load()
   }, [open, load])
 
-  // Back from the Google tab: show the apps that just turned on.
+  // Back from the login tab: show the apps that just turned on.
   useEffect(() => {
     if (!open || !waiting) return
     const back = () => void load()
@@ -76,6 +78,12 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
       await connectorsApi.googleLogout()
       return 'Google에서 로그아웃했습니다. Google 앱이 모두 꺼집니다.'
     })
+  const kakaoLogin = () => act(async () => openLogin((await connectorsApi.kakaoLogin()).authUrl))
+  const kakaoLogout = () =>
+    act(async () => {
+      await connectorsApi.kakaoLogout()
+      return '카카오에서 로그아웃했습니다. 카카오톡이 꺼집니다.'
+    })
   const turnOn = (app: Connector, scopes: Scope[]) =>
     act(async () => {
       const r = await connectorsApi.connect(app.id, scopes)
@@ -103,6 +111,7 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {notice && <p className="rounded-lg border border-teal-400/30 bg-teal-500/10 px-3 py-2 text-xs text-teal-100">{notice}</p>}
           {error && <p className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{error}</p>}
+          {waiting && <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">새 탭에서 승인을 마치고 돌아오면 자동으로 반영됩니다.</p>}
           {openToPublic && (
             <p className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
               접근 잠금이 없습니다. 주소를 아는 누구나 기억과 대화를 볼 수 있습니다. 서버 환경변수 APP_ACCESS_TOKEN을 설정하세요. 그 전에는 Google 계정을 연결할 수 없습니다.
@@ -135,14 +144,22 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
                   </button>
                 )}
               </div>
-              {waiting && <p className="text-[11px] text-amber-100/80">새 탭에서 승인을 마치고 돌아오면 자동으로 반영됩니다.</p>}
               {google.tokenStorage === 'memory' && <p className="text-[11px] text-amber-100/80">로그인이 서버 메모리에만 있어 서버가 재시작되면 다시 로그인해야 합니다.</p>}
+            </section>
+          )}
+          {kakao?.configured && !openToPublic && (
+            <section className="space-y-2 rounded-xl border border-cyan-400/25 bg-navy-900/60 p-3">
+              <h3 className="text-sm font-medium text-slate-100">카카오 계정 {kakao.loggedIn ? '로그인됨' : '로그인 필요'}</h3>
+              <p className="text-xs text-slate-400">{kakao.loggedIn ? "'나에게 보내기'가 자동으로 연결됩니다." : "한 번만 로그인하면 카카오톡 '나에게 보내기'가 자동으로 연결됩니다."}</p>
+              <button disabled={busy} onClick={kakao.loggedIn ? kakaoLogout : kakaoLogin} className={chip}>
+                {kakao.loggedIn ? '로그아웃' : '카카오 로그인'}
+              </button>
             </section>
           )}
           {apps.map((app) => {
             const scopes = [...new Set(app.capabilities.map((c) => c.scope))] as Scope[]
             const sel = chosen[app.id] ?? ['read']
-            const needsLogin = app.auth === 'oauth' && !google?.loggedIn
+            const needsLogin = app.auth === 'oauth' && !(app.id === 'kakaotalk' ? kakao?.loggedIn : google?.loggedIn)
             const [stateText, stateStyle] = STATE_KO[app.state]
             const changed = app.state === 'connected' && (sel.length !== app.grantedScopes.length || sel.some((s) => !app.grantedScopes.includes(s)))
             return (
