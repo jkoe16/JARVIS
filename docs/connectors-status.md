@@ -16,5 +16,5 @@
 | Google Slides | 글자 읽기, 새 발표자료 | `connectors-google.md` 8 | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 실제 로그인 테스트 | - |
 | Google Contacts | 연락처 검색, 추가 | `connectors-google.md` 8 | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 실제 로그인 테스트 | - |
 | Google Tasks | 할 일 조회, 추가, 완료 | `connectors-google.md` 8 | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 실제 로그인 테스트 | - |
-| YouTube | 영상 검색 | `connectors-google.md` 8 | 아니요 — 사용자 인증 후 테스트 필요 | 통과 | 실제 로그인 테스트 | - |
+| YouTube | 영상 검색 | `YOUTUBE_API_KEY` (`connectors-google.md` 8) | 아니요 — 키 등록 후 테스트 필요 | 통과 | 키 발급 | - |
 | 웹 검색 (Tavily) | 검색 답변과 출처 링크 (월 1,000회 무료) | 없음 (`TAVILY_API_KEY`가 Render에 이미 있음) | 아니요 — 배포 후 테스트 필요 | 통과 | 배포 후 실제 검색 테스트 | - |

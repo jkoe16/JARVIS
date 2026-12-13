@@ -76,7 +76,7 @@ Google 로그인 한 번으로 아래 앱이 모두 켜집니다.
 | Google Slides | Google Slides API (+ Drive API) | `presentations.readonly` + `drive.metadata.readonly` / `drive.file` / - | 글자 읽기, 새 발표자료 작성 |
 | Google Contacts | People API | `contacts.readonly` / `contacts` / - | 검색과 추가만. 수정·삭제 기능 없음 |
 | Google Tasks | Google Tasks API | `tasks.readonly` / `tasks` / - | 기본 목록만. JARVIS 프로젝트 작업과 별개 |
-| YouTube | YouTube Data API v3 | `youtube.readonly` / - / - | 영상 검색만. 하루 무료 할당량이 있음 |
+| YouTube | YouTube Data API v3 | 로그인 없음. Render 환경변수 `YOUTUBE_API_KEY` | 영상 검색만. 하루 무료 할당량이 있음. Google이 `drive.file`과 YouTube 범위를 한 번에 요청하지 못하게 해서 API 키를 씀. 키는 **사용자 인증 정보 → API 키**에서 만들고 YouTube Data API v3로 제한 |
 
 ## API (서버, `x-access-token` 필요)
 - `GET /api/connectors/status` – Google 설정 여부, 로그인 여부, 토큰 저장 방식
