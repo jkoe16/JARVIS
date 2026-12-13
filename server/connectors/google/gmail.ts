@@ -173,6 +173,7 @@ export function gmailConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetch
               : { to: '받는 사람 이메일 (쉼표로 여러 명)', subject: '제목', body: '본문' },
       })),
     },
+    available: (userId) => oauth.usable(userId, GMAIL_SCOPES),
     async connect(ctx) {
       try {
         await oauth.accessToken(ctx.userId, scopesFor(ctx.grantedScopes))

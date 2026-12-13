@@ -31,6 +31,7 @@ export function contactsConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fe
       add_contact: { name: '이름', phone: '전화번호 (선택)', email: '이메일 (선택)' },
     },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async search_contacts(ctx, args) {

@@ -172,6 +172,29 @@ export class ConnectorManager {
     return { ok: true }
   }
 
+  /**
+   * Connects every app to what it can use now (available()), minus what the user turned off ('app' or 'app:scope').
+   * Apps without available() are left as they are.
+   */
+  async sync(userId: string, off: ReadonlySet<string>, blocked: (info: ConnectorInfo) => boolean = () => false) {
+    await Promise.all(
+      [...this.connectors.values()].map(async (c) => {
+        const { id } = c.info
+        if (!c.available) return
+        let scopes: string[]
+        try {
+          scopes = blocked(c.info) || off.has(id) ? [] : (await c.available(userId)).filter((s) => !off.has(`${id}:${s}`))
+        } catch (err) {
+          console.error(`[connectors] sync ${id}`, err)
+          return
+        }
+        const link = this.link(userId, c)
+        if (scopes.length) Object.assign(link, { state: 'connected', scopes: new Set(scopes), connectedAt: link.connectedAt ?? new Date().toISOString(), error: undefined })
+        else if (link.state === 'connected') Object.assign(link, { state: 'disconnected', scopes: new Set(), connectedAt: undefined })
+      }),
+    )
+  }
+
   setPermissions(userId: string, id: string, change: { grant?: string[]; revoke?: string[] }): { ok: true; connector: ConnectorView } | Fail {
     const c = this.connectors.get(id)
     if (!c) return fail('등록되지 않은 앱입니다.', 'not_found')

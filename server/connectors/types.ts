@@ -80,6 +80,8 @@ export interface AppConnector {
   /** Called when the user connects (OAuth exchange, agent handshake...). Omitted = nothing to do. */
   connect?(ctx: ConnectorContext): Promise<ConnectResult>
   disconnect?(ctx: ConnectorContext): Promise<void>
+  /** JARVIS scopes usable right now without asking the user anything (key set, login covers them). Enables auto-connect. */
+  available?(userId: string): Promise<string[]>
   /** Runs one capability. Arguments were already checked against the capability's arg list. */
   execute(ctx: ConnectorContext, capability: string, args: Args): Promise<ExecResult>
 }

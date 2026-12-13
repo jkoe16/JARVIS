@@ -1,22 +1,27 @@
-import { Router, type Request, type Response } from 'express'
+import { Router, type NextFunction, type Request, type Response } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { createAutoConnect } from './auto.js'
 import { catalogConnectors } from './catalog.js'
-import { calendarConnector } from './google/calendar.js'
-import { contactsConnector } from './google/contacts.js'
-import { docsConnector } from './google/docs.js'
-import { driveConnector } from './google/drive.js'
-import { gmailConnector } from './google/gmail.js'
+import { CALENDAR_SCOPES, calendarConnector } from './google/calendar.js'
+import { CONTACTS_SCOPES, contactsConnector } from './google/contacts.js'
+import { DOCS_SCOPES, docsConnector } from './google/docs.js'
+import { DRIVE_SCOPES, driveConnector } from './google/drive.js'
+import { GMAIL_SCOPES, gmailConnector } from './google/gmail.js'
 import { GoogleOAuth } from './google/oauth.js'
-import { sheetsConnector } from './google/sheets.js'
-import { slidesConnector } from './google/slides.js'
-import { tasksConnector } from './google/tasks.js'
-import { youtubeConnector } from './google/youtube.js'
+import { SHEETS_SCOPES, sheetsConnector } from './google/sheets.js'
+import { SLIDES_SCOPES, slidesConnector } from './google/slides.js'
+import { TASKS_SCOPES, tasksConnector } from './google/tasks.js'
+import { YOUTUBE_SCOPES, youtubeConnector } from './google/youtube.js'
 import { ConnectorManager } from './manager.js'
 import { mockConnector } from './mock.js'
 import { naverNewsConnector } from './naver/news.js'
 import { tavilyConnector } from './search/tavily.js'
-import { memoryTokenStore, supabaseTokenStore } from './tokenStore.js'
+import { memoryTokenStore, supabaseTokenStore, tokenSecret } from './tokenStore.js'
 import type { ConnectorMode, Platform } from './types.js'
+
+/** One Google login asks for everything the Google apps can use; sending and deleting still need approval every time. */
+const GOOGLE_SCOPES = [...new Set([GMAIL_SCOPES, CALENDAR_SCOPES, DRIVE_SCOPES, DOCS_SCOPES, SHEETS_SCOPES, SLIDES_SCOPES, CONTACTS_SCOPES, TASKS_SCOPES, YOUTUBE_SCOPES].flatMap((s) => Object.values(s).flatMap((x) => x.split(' '))))]
+const LOCK_FIRST = '서버에 접근 잠금이 없어 개인 계정을 연결할 수 없습니다. 서버 환경변수 APP_ACCESS_TOKEN을 먼저 설정하세요.'
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const page = (title: string, text: string) =>
@@ -37,9 +42,9 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   for (const c of catalogConnectors()) manager.register(c)
   if (process.env.CONNECTORS_MOCK !== '0') manager.register(mockConnector())
 
-  // Tokens are saved (encrypted) in Supabase only when CONNECTOR_TOKEN_KEY is set; otherwise memory only.
-  const tokenKey = process.env.CONNECTOR_TOKEN_KEY || ''
-  const tokens = opts.db && tokenKey.length >= 16 ? supabaseTokenStore(opts.db, tokenKey) : memoryTokenStore()
+  // Logins are saved (encrypted) in Supabase when it is set up (005_connector_tokens.sql); otherwise memory only.
+  const secret = tokenSecret()
+  const tokens = opts.db && secret ? supabaseTokenStore(opts.db, secret) : memoryTokenStore()
   const google = new GoogleOAuth(tokens)
   // One Google login covers every Google app: GoogleOAuth asks for the scopes already granted plus the new ones.
   manager.register(gmailConnector(google), { replace: true })
@@ -55,6 +60,13 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   manager.register(naverNewsConnector(), { replace: true })
   manager.register(tavilyConnector())
 
+  const auto = createAutoConnect(manager, tokens, { blockLogins: opts.openToPublic })
+  /** Mount before every route that lists or runs apps. */
+  const autoConnect = async (_req: Request, res: Response, next: NextFunction) => {
+    await auto.sync(res.locals.userId).catch((err) => console.error('[connectors] auto-connect', err))
+    next()
+  }
+
   const publicRouter = Router()
   publicRouter.get('/oauth/google/callback', async (req, res) => {
     res.set('Cache-Control', 'no-store')
@@ -63,7 +75,7 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
     if (typeof q.code !== 'string' || typeof q.state !== 'string') return void res.status(400).send(page('잘못된 요청', '인증 정보가 없습니다.'))
     try {
       await google.handleCallback(q.code, q.state)
-      res.send(page('Google 연결 완료', '이 창을 닫고 JARVIS에서 다시 연결하세요.'))
+      res.send(page('Google 연결 완료', '이 창을 닫고 JARVIS로 돌아가세요. Google 앱이 자동으로 연결됩니다.'))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       console.error('[oauth:google]', msg)
@@ -104,10 +116,33 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   )
   router.get(
     '/connectors/status',
-    wrap(() => ({
-      google: { configured: google.configured, tokenStorage: tokens.persistent ? 'supabase' : 'memory' },
-      openToPublic: Boolean(opts.openToPublic),
-    })),
+    wrap(async (_req, res) => {
+      const granted = await google.grantedScopes(uid(res))
+      return {
+        google: {
+          configured: google.configured,
+          loggedIn: granted.length > 0,
+          complete: GOOGLE_SCOPES.every((s) => granted.includes(s)),
+          tokenStorage: tokens.persistent ? 'supabase' : 'memory',
+        },
+        openToPublic: Boolean(opts.openToPublic),
+      }
+    }),
+  )
+  router.post(
+    '/connectors/google/login',
+    wrap((_req, res) => {
+      if (opts.openToPublic) return void res.status(403).json({ error: LOCK_FIRST })
+      if (!google.configured) return void res.status(400).json({ error: 'Google 연결 설정이 없습니다 (docs/connectors-google.md).' })
+      return { authUrl: google.authUrl(uid(res), GOOGLE_SCOPES) }
+    }),
+  )
+  router.post(
+    '/connectors/google/logout',
+    wrap(async (_req, res) => {
+      await google.revoke(uid(res))
+      return { ok: true }
+    }),
   )
   router.get(
     '/connectors/history',
@@ -147,8 +182,12 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
     '/connectors/:id/connect',
     wrap(async (req, res) => {
       if (opts.openToPublic && manager.get(uid(res), String(req.params.id))?.auth === 'oauth')
-        return void res.status(403).json({ ok: false, code: 'permission_denied', error: '서버에 접근 잠금이 없어 개인 계정을 연결할 수 없습니다. 서버 환경변수 APP_ACCESS_TOKEN을 먼저 설정하세요.' })
-      const out = await manager.connect(uid(res), String(req.params.id), strs(req.body?.scopes))
+        return void res.status(403).json({ ok: false, code: 'permission_denied', error: LOCK_FIRST })
+      const id = String(req.params.id)
+      const scopes = strs(req.body?.scopes)
+      const out = await manager.connect(uid(res), id, scopes)
+      // Also after auth_required: the login that follows then turns on exactly what was picked.
+      if (scopes && (out.ok || out.code === 'auth_required')) await auto.choose(uid(res), id, scopes)
       // auth_required is an expected step (open authUrl), not an error: 200 with ok:false.
       if (!out.ok && out.code !== 'auth_required') res.status(statusFor(out.code))
       return out
@@ -159,17 +198,19 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
     wrap(async (req, res) => {
       const out = await manager.disconnect(uid(res), String(req.params.id))
       if (!out.ok) res.status(statusFor(out.code))
+      else await auto.turnOff(uid(res), String(req.params.id))
       return out
     }),
   )
   router.post(
     '/connectors/:id/permissions',
-    wrap((req, res) => {
+    wrap(async (req, res) => {
       const out = manager.setPermissions(uid(res), String(req.params.id), { grant: strs(req.body?.grant), revoke: strs(req.body?.revoke) })
       if (!out.ok) res.status(statusFor(out.code))
+      else await auto.choose(uid(res), String(req.params.id), out.connector.grantedScopes)
       return out
     }),
   )
 
-  return { manager, router, publicRouter }
+  return { manager, router, publicRouter, autoConnect }
 }

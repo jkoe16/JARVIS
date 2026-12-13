@@ -291,6 +291,7 @@ export function calendarConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fe
               : { query: '찾을 일정 제목 (다가오는 일정 중 정확히 1개일 때만 삭제)', date: '날짜 (선택, YYYY-MM-DD)', id: '일정 ID (선택)' },
       })),
     },
+    available: (userId) => oauth.usable(userId, CALENDAR_SCOPES),
     async connect(ctx) {
       try {
         await oauth.accessToken(ctx.userId, scopesFor(ctx.grantedScopes))

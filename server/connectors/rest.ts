@@ -76,6 +76,8 @@ export type ConnectorSpec = {
   configured?: () => string | null
   connect?: AppConnector['connect']
   disconnect?: AppConnector['disconnect']
+  /** Default for API-key apps: everything, once configured() passes. Login apps pass their own. */
+  available?: AppConnector['available']
   /** Maps errors a provider throws that are not ApiError / NotConfiguredError / AuthRequiredError. */
   mapError?: (err: unknown) => ExecResult | null
 }
@@ -123,6 +125,7 @@ export function defineConnector(spec: ConnectorSpec): AppConnector {
       }
     },
     disconnect: spec.disconnect,
+    available: spec.available ?? (spec.auth === 'api_key' ? async () => (notConfigured() ? [] : [...new Set(capabilities.map((c) => c.scope))]) : undefined),
     async execute(ctx, capability, args) {
       const nc = notConfigured()
       if (nc) return nc

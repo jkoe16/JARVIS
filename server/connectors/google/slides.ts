@@ -71,6 +71,7 @@ export function slidesConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetc
       create_slides: { title: '발표자료 제목', content: '내용 (선택. 슬라이드마다 빈 줄로 구분하고 첫 줄은 제목, 나머지는 본문)' },
     },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async read_slides(ctx, args) {

@@ -14,6 +14,7 @@ export function googleClient(oauth: GoogleOAuth, scopes: Record<string, string>,
     return s.length ? s : split('read')
   }
   return {
+    available: (userId: string) => oauth.usable(userId, scopes),
     async connect(ctx: ConnectorContext): Promise<ConnectResult> {
       await oauth.accessToken(ctx.userId, scopesFor(ctx.grantedScopes))
       return { ok: true }
