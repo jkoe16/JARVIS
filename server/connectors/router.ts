@@ -11,7 +11,7 @@ import { GoogleOAuth } from './google/oauth.js'
 import { SHEETS_SCOPES, sheetsConnector } from './google/sheets.js'
 import { SLIDES_SCOPES, slidesConnector } from './google/slides.js'
 import { TASKS_SCOPES, tasksConnector } from './google/tasks.js'
-import { YOUTUBE_SCOPES, youtubeConnector } from './google/youtube.js'
+import { youtubeConnector } from './google/youtube.js'
 import { ConnectorManager } from './manager.js'
 import { mockConnector } from './mock.js'
 import { naverNewsConnector } from './naver/news.js'
@@ -20,7 +20,7 @@ import { memoryTokenStore, supabaseTokenStore, tokenSecret } from './tokenStore.
 import type { ConnectorMode, Platform } from './types.js'
 
 /** One Google login asks for everything the Google apps can use; sending and deleting still need approval every time. */
-const GOOGLE_SCOPES = [...new Set([GMAIL_SCOPES, CALENDAR_SCOPES, DRIVE_SCOPES, DOCS_SCOPES, SHEETS_SCOPES, SLIDES_SCOPES, CONTACTS_SCOPES, TASKS_SCOPES, YOUTUBE_SCOPES].flatMap((s) => Object.values(s).flatMap((x) => x.split(' '))))]
+const GOOGLE_SCOPES = [...new Set([GMAIL_SCOPES, CALENDAR_SCOPES, DRIVE_SCOPES, DOCS_SCOPES, SHEETS_SCOPES, SLIDES_SCOPES, CONTACTS_SCOPES, TASKS_SCOPES].flatMap((s) => Object.values(s).flatMap((x) => x.split(' '))))]
 const LOCK_FIRST = '서버에 접근 잠금이 없어 개인 계정을 연결할 수 없습니다. 서버 환경변수 APP_ACCESS_TOKEN을 먼저 설정하세요.'
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
@@ -55,7 +55,7 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   manager.register(slidesConnector(google), { replace: true })
   manager.register(contactsConnector(google), { replace: true })
   manager.register(tasksConnector(google), { replace: true })
-  manager.register(youtubeConnector(google), { replace: true })
+  manager.register(youtubeConnector(), { replace: true })
   // API-key apps: keys come from server env (no login).
   manager.register(naverNewsConnector(), { replace: true })
   manager.register(tavilyConnector())

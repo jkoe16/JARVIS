@@ -103,7 +103,9 @@ test('Google 로그인 한 번으로 모든 Google 앱 권한을 요청하고, �
         continue
       }
       const asked = new URL(body.authUrl!).searchParams.get('scope')!
-      for (const s of ['gmail.readonly', 'gmail.send', 'calendar.events', 'drive.file', 'documents.readonly', 'spreadsheets.readonly', 'presentations.readonly', 'contacts', 'tasks', 'youtube.readonly']) assert.match(asked, new RegExp(`/auth/${s}( |$)`))
+      for (const s of ['gmail.readonly', 'gmail.send', 'calendar.events', 'drive.file', 'documents.readonly', 'spreadsheets.readonly', 'presentations.readonly', 'contacts', 'tasks']) assert.match(asked, new RegExp(`/auth/${s}( |$)`))
+      // Google blocks the whole login when drive.file and a YouTube scope are asked for together (400 invalid_request).
+      assert.doesNotMatch(asked, /youtube/)
     }
   } finally {
     for (const k of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI']) delete process.env[k]
