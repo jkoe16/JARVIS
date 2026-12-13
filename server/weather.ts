@@ -2,11 +2,13 @@ import type { Tool } from './actions.js'
 
 /**
  * Weather (Open-Meteo: free for non-commercial use, no API key). Read only.
- *   get_weather {place?, date?} -> now (today) or the day's forecast: sky, temperatures, chance of rain.
+ *   get_weather {place?, date?} -> now (today) or the day's forecast: sky, temperatures, chance of rain,
+ *   and fine dust (PM10 / PM2.5, CAMS model forecast ~45 km, graded by the Korean forecast scale).
  * Places: a built-in table of Korean cities first (Korean names may not match the geocoder),
  * then the Open-Meteo geocoder. Default place: WEATHER_PLACE env, else 서울.
  */
 const FORECAST = 'https://api.open-meteo.com/v1/forecast'
+const AIR = 'https://air-quality-api.open-meteo.com/v1/air-quality'
 const GEOCODE = 'https://geocoding-api.open-meteo.com/v1/search'
 const KST = 9 * 3600_000
 const DAYS = 7
@@ -69,6 +71,35 @@ export async function findPlace(fetchFn: typeof fetch, name: string): Promise<Pl
   return { name: where, lat: hit.latitude, lon: hit.longitude }
 }
 
+/** Korean forecast grades (㎍/㎥, daily average): PM10 30/80/150, PM2.5 15/35/75. */
+const GRADES = ['좋음', '보통', '나쁨', '매우나쁨'] as const
+export function dustGrade(pm10: number | null, pm25: number | null): (typeof GRADES)[number] | null {
+  const g10 = pm10 === null ? -1 : pm10 <= 30 ? 0 : pm10 <= 80 ? 1 : pm10 <= 150 ? 2 : 3
+  const g25 = pm25 === null ? -1 : pm25 <= 15 ? 0 : pm25 <= 35 ? 1 : pm25 <= 75 ? 2 : 3
+  const g = Math.max(g10, g25) // the worse of the two, as Korean forecasts announce
+  return g < 0 ? null : GRADES[g]
+}
+
+type Air = { current?: { pm10?: number; pm2_5?: number }; hourly?: { time?: string[]; pm10?: (number | null)[]; pm2_5?: (number | null)[] } }
+
+/** Fine dust for the day: now for today, the day's average otherwise. Null when there is no data (it never breaks the weather). */
+async function dustFor(fetchFn: typeof fetch, lat: unknown, lon: unknown, date: string, today: boolean) {
+  try {
+    const params = new URLSearchParams({ latitude: String(lat), longitude: String(lon), current: 'pm10,pm2_5', hourly: 'pm10,pm2_5', timezone: 'Asia/Seoul', forecast_days: String(DAYS) })
+    const a = await getJson<Air>(fetchFn, `${AIR}?${params}`)
+    const avg = (list?: (number | null)[]) => {
+      const vals = (a.hourly?.time ?? []).flatMap((t, i) => (t.startsWith(date) && typeof list?.[i] === 'number' ? [list[i] as number] : []))
+      return vals.length ? vals.reduce((x, y) => x + y, 0) / vals.length : null
+    }
+    const pm10 = round(today ? a.current?.pm10 ?? avg(a.hourly?.pm10) : avg(a.hourly?.pm10))
+    const pm25 = round(today ? a.current?.pm2_5 ?? avg(a.hourly?.pm2_5) : avg(a.hourly?.pm2_5))
+    const grade = dustGrade(pm10, pm25)
+    return grade ? { pm10, pm25, grade } : null
+  } catch {
+    return null
+  }
+}
+
 type Forecast = {
   current?: { temperature_2m?: number; apparent_temperature?: number; weather_code?: number }
   daily?: { time?: string[]; weather_code?: number[]; temperature_2m_max?: number[]; temperature_2m_min?: number[]; precipitation_probability_max?: number[] }
@@ -83,7 +114,7 @@ export function weatherTools(opts: { fetchFn?: typeof fetch; now?: () => Date; d
       name: 'get_weather',
       label: '날씨 조회',
       risk: 'read',
-      spec: `get_weather {"place": "지역 (선택, 기본 ${defaultPlace()})", "date": "YYYY-MM-DD (선택, 오늘부터 ${DAYS}일 안, 기본 오늘)"} — 날씨, 기온, 비 올 확률`,
+      spec: `get_weather {"place": "지역 (선택, 기본 ${defaultPlace()})", "date": "YYYY-MM-DD (선택, 오늘부터 ${DAYS}일 안, 기본 오늘)"} — 날씨, 기온, 비 올 확률, 미세먼지`,
       async check(_ctx, args) {
         const placeName = str(args.place, 40) || defaultPlace()
         const date = str(args.date, 10) || seoulDate(now())
@@ -110,7 +141,8 @@ export function weatherTools(opts: { fetchFn?: typeof fetch; now?: () => Date; d
           timezone: 'Asia/Seoul',
           forecast_days: String(DAYS),
         })
-        const f = await getJson<Forecast>(fetchFn, `${FORECAST}?${params}`)
+        const today = date === seoulDate(now())
+        const [f, dust] = await Promise.all([getJson<Forecast>(fetchFn, `${FORECAST}?${params}`), dustFor(fetchFn, args.lat, args.lon, date, today)])
         const i = f.daily?.time?.indexOf(date) ?? -1
         if (i < 0) throw new Error('해당 날짜의 예보가 없습니다.')
         const d = f.daily!
@@ -118,7 +150,6 @@ export function weatherTools(opts: { fetchFn?: typeof fetch; now?: () => Date; d
         const lo = round(d.temperature_2m_min?.[i])
         const rain = round(d.precipitation_probability_max?.[i])
         const parts: string[] = []
-        const today = date === seoulDate(now())
         if (today && f.current) {
           const t = round(f.current.temperature_2m)
           const feel = round(f.current.apparent_temperature)
@@ -126,11 +157,16 @@ export function weatherTools(opts: { fetchFn?: typeof fetch; now?: () => Date; d
         } else parts.push(skyKo(d.weather_code?.[i]))
         if (hi !== null && lo !== null) parts.push(`최고 ${hi}도, 최저 ${lo}도`)
         if (rain !== null) parts.push(`비 올 확률 ${rain}%`)
-        const tip = rain !== null && rain >= 50 ? ' 우산을 챙기세요.' : ''
+        if (dust) {
+          const nums = [dust.pm10 !== null ? `미세 ${dust.pm10}` : '', dust.pm25 !== null ? `초미세 ${dust.pm25}` : ''].filter(Boolean).join(', ')
+          parts.push(`미세먼지 ${dust.grade}${nums ? ` (${nums})` : ''}`)
+        }
+        const tips = [rain !== null && rain >= 50 ? '우산을 챙기세요.' : '', dust && (dust.grade === '나쁨' || dust.grade === '매우나쁨') ? '마스크를 챙기세요.' : '']
+        const tip = tips.filter(Boolean).map((t) => ` ${t}`).join('')
         return {
           summary: `${args.place} ${dateLabel(date, now())}: ${parts.join(', ')}.${tip}`,
           changed: false,
-          data: { place: args.place, date, sky: skyKo(today && f.current ? f.current.weather_code : d.weather_code?.[i]), high: hi, low: lo, rain },
+          data: { place: args.place, date, sky: skyKo(today && f.current ? f.current.weather_code : d.weather_code?.[i]), high: hi, low: lo, rain, dust },
         }
       },
     },

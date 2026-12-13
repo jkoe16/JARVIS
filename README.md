@@ -44,4 +44,4 @@ Supabase SQL Editor에서 `supabase/migrations/003_projects.sql`을 실행하면
 - 처음 알림을 승인할 때 브라우저가 알림 허용을 묻습니다. 허용하지 않아도 대화창과 음성으로는 알려 줍니다.
 - 알림을 계속 보관하려면 Supabase에서 `supabase/migrations/006_reminders.sql`을 실행하세요. 실행하지 않으면 서버가 재시작될 때(Render 무료는 잠들면 재시작) 대기 중인 알림이 사라집니다.
 
-**날씨**: "오늘 날씨 어때", "내일 부산 비 와?", "우산 챙겨야 해?"처럼 물으면 날씨, 기온, 비 올 확률을 알려 줍니다 (오늘부터 7일까지). 키나 연결이 필요 없고, 지역을 말하지 않으면 서울(환경변수 `WEATHER_PLACE`로 바꿀 수 있음) 날씨입니다. 날씨 데이터는 [Open-Meteo](https://open-meteo.com/) (비상업적 이용 무료, CC BY 4.0), 지역 검색은 Open-Meteo가 쓰는 [GeoNames](https://www.geonames.org/) 자료입니다. 상업적으로 쓰려면 Open-Meteo 유료 플랜이 필요합니다.
+**날씨**: "오늘 날씨 어때", "내일 부산 비 와?", "우산 챙겨야 해?", "오늘 미세먼지 어때?"처럼 물으면 날씨, 기온, 비 올 확률, 미세먼지를 알려 줍니다 (오늘부터 7일까지, 미세먼지는 자료가 있는 약 5일까지). 미세먼지 등급은 환경부 예보 기준(PM10 30/80/150, PM2.5 15/35/75 ㎍/㎥, 둘 중 나쁜 쪽)이고, 값은 측정소 측정값이 아니라 약 45km 격자의 예보 모델 값이라 에어코리아와 다를 수 있습니다. 키나 연결이 필요 없고, 지역을 말하지 않으면 서울(환경변수 `WEATHER_PLACE`로 바꿀 수 있음) 날씨입니다. 날씨 데이터는 [Open-Meteo](https://open-meteo.com/) (비상업적 이용 무료, CC BY 4.0), 미세먼지는 Open-Meteo가 제공하는 CAMS(Copernicus Atmosphere Monitoring Service) 예보, 지역 검색은 Open-Meteo가 쓰는 [GeoNames](https://www.geonames.org/) 자료입니다. 상업적으로 쓰려면 Open-Meteo 유료 플랜이 필요합니다.

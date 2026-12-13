@@ -269,7 +269,8 @@ async function generateJson(system: string, user: string): Promise<string> {
 const memory = createMemory(generateJson)
 app.use('/api', memory.router)
 // App connector manager (separate module; in-memory state, no DB). Most apps are listed as 'planned' only.
-const connectors = createConnectors({ db: memory.db })
+// RENDER is set by the host: there, no access token means anyone with the address can use the server.
+const connectors = createConnectors({ db: memory.db, openToPublic: !ACCESS_TOKENS.length && Boolean(process.env.RENDER) })
 // Task execution engine: allowlisted project tools + capabilities of connected apps (Gmail...); changes need approval.
 // Reminders: saved by the task engine (approved), fired by the open page (notification + voice).
 const reminders = fallbackReminderStore(memory.db ? supabaseReminderStore(memory.db) : null)

@@ -2,13 +2,19 @@ import { Router, type Request, type Response } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { catalogConnectors } from './catalog.js'
 import { calendarConnector } from './google/calendar.js'
+import { contactsConnector } from './google/contacts.js'
 import { docsConnector } from './google/docs.js'
 import { driveConnector } from './google/drive.js'
 import { gmailConnector } from './google/gmail.js'
 import { GoogleOAuth } from './google/oauth.js'
+import { sheetsConnector } from './google/sheets.js'
+import { slidesConnector } from './google/slides.js'
+import { tasksConnector } from './google/tasks.js'
+import { youtubeConnector } from './google/youtube.js'
 import { ConnectorManager } from './manager.js'
 import { mockConnector } from './mock.js'
 import { naverNewsConnector } from './naver/news.js'
+import { tavilyConnector } from './search/tavily.js'
 import { memoryTokenStore, supabaseTokenStore } from './tokenStore.js'
 import type { ConnectorMode, Platform } from './types.js'
 
@@ -23,8 +29,10 @@ const page = (title: string, text: string) =>
  * /oauth/... routes (publicRouter): the browser comes back from Google here without the app token;
  * the single-use OAuth state identifies the user.
  * Set CONNECTORS_MOCK=0 to hide the mock test app.
+ * openToPublic: the server is on the internet without an access token. Anyone could then read a connected
+ * mailbox, so apps that hold a personal login (OAuth) are refused until a token is set.
  */
-export function createConnectors(opts: { db?: SupabaseClient | null } = {}) {
+export function createConnectors(opts: { db?: SupabaseClient | null; openToPublic?: boolean } = {}) {
   const manager = new ConnectorManager()
   for (const c of catalogConnectors()) manager.register(c)
   if (process.env.CONNECTORS_MOCK !== '0') manager.register(mockConnector())
@@ -38,8 +46,14 @@ export function createConnectors(opts: { db?: SupabaseClient | null } = {}) {
   manager.register(calendarConnector(google), { replace: true })
   manager.register(driveConnector(google), { replace: true })
   manager.register(docsConnector(google), { replace: true })
+  manager.register(sheetsConnector(google), { replace: true })
+  manager.register(slidesConnector(google), { replace: true })
+  manager.register(contactsConnector(google), { replace: true })
+  manager.register(tasksConnector(google), { replace: true })
+  manager.register(youtubeConnector(google), { replace: true })
   // API-key apps: keys come from server env (no login).
   manager.register(naverNewsConnector(), { replace: true })
+  manager.register(tavilyConnector())
 
   const publicRouter = Router()
   publicRouter.get('/oauth/google/callback', async (req, res) => {
@@ -92,6 +106,7 @@ export function createConnectors(opts: { db?: SupabaseClient | null } = {}) {
     '/connectors/status',
     wrap(() => ({
       google: { configured: google.configured, tokenStorage: tokens.persistent ? 'supabase' : 'memory' },
+      openToPublic: Boolean(opts.openToPublic),
     })),
   )
   router.get(
@@ -131,6 +146,8 @@ export function createConnectors(opts: { db?: SupabaseClient | null } = {}) {
   router.post(
     '/connectors/:id/connect',
     wrap(async (req, res) => {
+      if (opts.openToPublic && manager.get(uid(res), String(req.params.id))?.auth === 'oauth')
+        return void res.status(403).json({ ok: false, code: 'permission_denied', error: '서버에 접근 잠금이 없어 개인 계정을 연결할 수 없습니다. 서버 환경변수 APP_ACCESS_TOKEN을 먼저 설정하세요.' })
       const out = await manager.connect(uid(res), String(req.params.id), strs(req.body?.scopes))
       // auth_required is an expected step (open authUrl), not an error: 200 with ok:false.
       if (!out.ok && out.code !== 'auth_required') res.status(statusFor(out.code))
