@@ -280,7 +280,7 @@ app.use(['/api/actions', '/api/connectors'], connectors.autoConnect)
 app.use('/api', actions.router)
 app.use('/api', remindersRouter(reminders))
 app.use('/api', connectors.router)
-app.use(connectors.publicRouter) // /oauth/google/callback (outside /api: Google redirects without the app token)
+app.use(connectors.publicRouter) // /oauth/{google,kakao}/callback (outside /api: the login page redirects without the app token)
 
 app.post('/api/chat', async (req, res) => {
   const result = validate(req.body)
