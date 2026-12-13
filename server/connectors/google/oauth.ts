@@ -69,7 +69,8 @@ export class GoogleOAuth {
       scope: scopes.join(' '),
       access_type: 'offline', // refresh token
       prompt: 'consent',
-      include_granted_scopes: 'true',
+      // No include_granted_scopes: Google would add old grants (YouTube) that can't be combined with drive.file.
+      // loginNeeded() already asks again for everything the saved login covers.
       state,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       code_challenge_method: 'S256',
