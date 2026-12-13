@@ -184,17 +184,7 @@ function userIdFor(token: string) {
   return 'u_' + createHash('sha256').update(token).digest('hex').slice(0, 24)
 }
 
-app.use('/api', (req, res, next) => {
-  const token = req.get('x-access-token') || ''
-  if (ACCESS_TOKENS.length && !ACCESS_TOKENS.includes(token)) {
-    res.status(401).json({ error: '접근 권한이 없습니다. 액세스 토큰을 확인하세요.' })
-    return
-  }
-  res.locals.userId = userIdFor(token)
-  next()
-})
-
-
+// Before the access check: the host calls this without a token, and a 401 here keeps a deploy from ever going live.
 app.get('/api/health', (_req, res) => {
   const now = Date.now()
   res.json({
@@ -205,6 +195,17 @@ app.get('/api/health', (_req, res) => {
     })),
   })
 })
+
+app.use('/api', (req, res, next) => {
+  const token = req.get('x-access-token') || ''
+  if (ACCESS_TOKENS.length && !ACCESS_TOKENS.includes(token)) {
+    res.status(401).json({ error: '접근 권한이 없습니다. 액세스 토큰을 확인하세요.' })
+    return
+  }
+  res.locals.userId = userIdFor(token)
+  next()
+})
+
 
 /**
  * Runs the request on the first available provider (Groq, then Gemini).
