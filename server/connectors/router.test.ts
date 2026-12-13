@@ -28,7 +28,7 @@ test('접근 토큰 없는 공개 서버에서는 개인 계정(OAuth) 앱을 �
     const r = await connect(base, 'gmail')
     assert.equal(r.status, 403)
     assert.match(r.body.error, /APP_ACCESS_TOKEN/)
-    assert.notEqual((await connect(base, 'naver-news')).status, 403) // no personal data
+    assert.notEqual((await connect(base, 'youtube')).status, 403) // no personal data
     assert.equal(((await (await fetch(`${base}/connectors/status`)).json()) as { openToPublic: boolean }).openToPublic, true)
   })
 })

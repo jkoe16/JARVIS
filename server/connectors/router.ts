@@ -14,7 +14,6 @@ import { TASKS_SCOPES, tasksConnector } from './google/tasks.js'
 import { youtubeConnector } from './google/youtube.js'
 import { ConnectorManager } from './manager.js'
 import { mockConnector } from './mock.js'
-import { naverNewsConnector } from './naver/news.js'
 import { tavilyConnector } from './search/tavily.js'
 import { memoryTokenStore, supabaseTokenStore, tokenSecret } from './tokenStore.js'
 import type { ConnectorMode, Platform } from './types.js'
@@ -57,7 +56,7 @@ export function createConnectors(opts: { db?: SupabaseClient | null; openToPubli
   manager.register(tasksConnector(google), { replace: true })
   manager.register(youtubeConnector(), { replace: true })
   // API-key apps: keys come from server env (no login).
-  manager.register(naverNewsConnector(), { replace: true })
+  // Naver search is left out on purpose: its terms forbid giving results to an AI and keeping them (docs/connectors-naver.md).
   manager.register(tavilyConnector())
 
   const auto = createAutoConnect(manager, tokens, { blockLogins: opts.openToPublic })
