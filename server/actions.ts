@@ -347,7 +347,7 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · "30분 뒤", "2시간 후"처럼 상대 시간이면 in_minutes(분)만 쓴다 (2시간 = 120). 시각을 말하면 at에 YYYY-MM-DDTHH:mm (한국 시간)을 [오늘] 기준으로 계산해 쓴다. 둘 다 쓰지 않는다.
   · "내일 9시"처럼 오전·오후가 없으면 [오늘]의 지금 시간 이후 가장 가까운 시각으로 정한다. 시간을 말하지 않았으면 intent "clarify", message "몇 시에 알려 드릴까요?".
   · text는 알릴 내용만 짧게 ("빨래 꺼내기"). 알림 목록은 list_reminders, 알림 취소는 cancel_reminder {"text": 알림 내용}.
-- 뉴스([도구]에 web-search.search_news가 있을 때): 뉴스·기사 찾기는 web-search.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스"만 말하면 query "한국 주요 뉴스". 개수를 말하면 max에 쓴다.
+- 뉴스([도구]에 web-search.search_news가 있을 때): 뉴스·기사 찾기는 web-search.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스", "주요 뉴스"만 말하면 query를 생략한다 ({}). 개수를 말하면 max에 쓴다.
 - 웹 검색([도구]에 web-search.search_web이 있을 때): "검색해줘", "인터넷에서 찾아줘"는 web-search.search_web. query는 찾을 내용만 짧게 쓴다. 메일·파일·뉴스·영상·연락처처럼 다른 앱을 말했으면 그 앱의 도구를 쓴다.
 - Google 할 일(google-tasks.*)은 사용자가 "구글 할 일", "구글 태스크"라고 말했을 때만 쓴다. 그냥 "작업", "할 일"은 프로젝트 작업 도구를 쓴다.
 - 날씨·미세먼지([도구]에 get_weather가 있을 때. "날씨", "기온", "비 와?", "우산 필요해?", "추워?", "미세먼지", "공기 어때", "마스크 써야 해?"):
