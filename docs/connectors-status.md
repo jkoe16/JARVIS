@@ -17,6 +17,6 @@
 | Google Contacts | 연락처 검색, 추가 | `connectors-google.md` 8 | 조회만 (2026-12-13) | 통과 | 작성 기능 실제 테스트 | - |
 | Google Tasks | 할 일 조회, 추가, 완료 | `connectors-google.md` 8 | 조회만 (2026-12-13) | 통과 | 작성 기능 실제 테스트 | - |
 | YouTube | 영상 검색 | `YOUTUBE_API_KEY` (`connectors-google.md` 8) | 예 (2026-12-13) | 통과 | - | - |
-| 웹 검색 (Tavily) | 검색 답변과 출처 링크, 뉴스 검색 (월 1,000회 무료) | 없음 (`TAVILY_API_KEY`가 Render에 이미 있음) | 웹 검색만 (2026-12-13) | 통과 | 뉴스 검색 실제 테스트 | - |
+| 웹 검색 (Tavily) | 검색 답변과 출처 링크, 뉴스 검색 (월 1,000회 무료, 뉴스는 한 번에 2~3회 사용) | 없음 (`TAVILY_API_KEY`가 Render에 이미 있음) | 예 (2026-12-13) | 통과 | - | - |
 | 카카오톡 | 나에게 보내기(승인) | `connectors-kakao.md` | 아니요 — 키 등록 후 테스트 필요 | 통과 | 실제 전송 테스트 | 키 발급 |
 | Microsoft (Outlook, OneDrive 등) | 없음 | - | 보류 — 앱 등록에 Entra 디렉터리(Azure 무료 계정)가 필요해 사용자가 건너뛰기로 함 (2026-12-13) | - | - | - |

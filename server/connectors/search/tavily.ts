@@ -12,20 +12,38 @@ const NOT_CONFIGURED = '웹 검색 API 키가 설정되지 않았습니다. 서�
 type Env = Record<string, string | undefined>
 type SearchResponse = { answer?: string; results?: { title?: string; url?: string; content?: string; published_date?: string }[] }
 
-/** Encyclopedias and communities that the news search returns as if they were articles. */
-const NOT_NEWS = ['namu.wiki', 'wikipedia.org', 'youtube.com', 'dcinside.com', 'fmkorea.com']
-/** Used when no topic is given: without this, "today's news" finds the front pages of news sites. */
-const PRESS = ['yna.co.kr', 'newsis.com', 'news1.kr', 'kbs.co.kr', 'imbc.com', 'sbs.co.kr', 'ytn.co.kr', 'jtbc.co.kr', 'hani.co.kr', 'khan.co.kr', 'joongang.co.kr', 'donga.com', 'chosun.com', 'hankookilbo.com', 'mk.co.kr', 'hankyung.com']
+/** Korean press in two short lists: with one long list Tavily often returns nothing. */
+const PRESS = [
+  ['yna.co.kr', 'newsis.com', 'kbs.co.kr', 'imbc.com', 'sbs.co.kr', 'jtbc.co.kr'],
+  ['hani.co.kr', 'khan.co.kr', 'joongang.co.kr', 'donga.com', 'chosun.com', 'mk.co.kr'],
+]
+/** Searched when no topic is given (politics, incidents, economy): "today's news" itself only finds front pages. */
+const TODAY = [
+  { query: '대통령', include_domains: PRESS[0] },
+  { query: '경찰', include_domains: PRESS.flat() },
+  { query: '경제', include_domains: PRESS.flat() },
+]
 
-/** A single article has an id, a date or a long title in its address. Front pages and lists do not. */
+/** A single article has an id or a date in its address. Front pages and lists do not. */
 function isArticle(link: string): boolean {
   if (!link) return false
   const u = new URL(link)
-  if (NOT_NEWS.some((d) => u.hostname === d || u.hostname.endsWith(`.${d}`))) return false
-  const parts = u.pathname.split('/').filter(Boolean)
-  const last = parts.at(-1) ?? ''
-  if (/^(list|index|main|home|search|section|latest)(\.\w+)?$/i.test(last)) return false
-  return /\d{5,}/.test(u.pathname + u.search) || last.split('-').length >= 4 || (parts.includes('articles') && last !== 'articles')
+  if (u.hostname.startsWith('stock.')) return false // price pages
+  if (u.pathname.split('/').some((p) => /^(list(\.\w+)?|en|english)$/i.test(p))) return false // lists and English editions
+  return /\d{5,}|\/\d{4}\/\d{2}\/\d{2}\//.test(u.pathname + u.search)
+}
+
+type Found = { title: string; time: string; text: string; link: string }
+
+/** Mixes the lists, keeps articles about the topic (all of them if none names it), titles that name it first, no repeats. */
+function pickNews(lists: Found[][], query: string): Found[] {
+  const mixed = Array.from({ length: 20 }, (_, i) => lists.map((l) => l[i])).flat().filter(Boolean)
+  const articles = mixed.filter((x, i, all) => isArticle(x.link) && !/^\S{0,10} ?뉴스$/.test(x.title) && all.findIndex((y) => y.title === x.title && isArticle(y.link)) === i)
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const names = (t: string) => words.some((w) => t.toLowerCase().includes(w))
+  const inTitle = articles.filter((x) => names(x.title))
+  const inText = articles.filter((x) => !names(x.title) && names(x.text))
+  return inTitle.length + inText.length ? [...inTitle, ...inText] : articles
 }
 
 export function tavilyConnector(fetchFn: typeof fetch = fetch, env: Env = process.env): AppConnector {
@@ -38,7 +56,7 @@ export function tavilyConnector(fetchFn: typeof fetch = fetch, env: Env = proces
       body: JSON.stringify({ query, max_results: max, search_depth: 'basic', auto_parameters: false, ...options }),
       signal: ctx.signal,
     })
-    const items = (r.results ?? []).map((x) => ({ title: x.title?.trim() || '(제목 없음)', time: koreanTime(x.published_date), link: /^https?:\/\/[^\s"<>]+$/i.test(x.url ?? '') ? x.url! : '' }))
+    const items = (r.results ?? []).map((x) => ({ title: x.title?.trim() || '(제목 없음)', time: koreanTime(x.published_date), text: x.content ?? '', link: /^https?:\/\/[^\s"<>]+$/i.test(x.url ?? '') ? x.url! : '' }))
     return { answer: r.answer?.trim(), items }
   }
   // The link sits on its own line so voice can skip it.
@@ -66,15 +84,24 @@ export function tavilyConnector(fetchFn: typeof fetch = fetch, env: Env = proces
         if (!query) return invalid('검색어가 필요합니다.')
         const r = await search(ctx, query, int(args.max, 5, 1, 10), { include_answer: 'basic' })
         const list = listSummary(`'${query}' 검색 결과`, r.items, (x) => line({ ...x, time: '' }))
-        return { ok: true, summary: [r.answer, list].filter(Boolean).join('\n'), data: { items: r.items } }
+        return { ok: true, summary: [r.answer, list].filter(Boolean).join('\n'), data: { items: r.items.map(({ title, link }) => ({ title, link })) } }
       },
       async search_news(ctx, args) {
         const query = str(args.query, 400)
-        // 20 results cost the same credit as 5, so ask for more and keep only articles.
-        const scope = query ? { time_range: 'week', exclude_domains: NOT_NEWS } : { time_range: 'day', include_domains: PRESS }
-        const r = await search(ctx, query || '정치 경제 사회 주요 소식', 20, { topic: 'news', filter_by_published_date: true, ...scope })
-        const items = r.items.filter((x, i, all) => isArticle(x.link) && all.findIndex((y) => y.title === x.title && isArticle(y.link)) === i).slice(0, int(args.max, 5, 1, 10))
-        return { ok: true, summary: listSummary(query ? `'${query}' 뉴스` : '오늘의 주요 뉴스', items, line), data: { items } }
+        // One credit per search: 2 or 3 for a topic, 3 without. 20 results cost the same as 5, so ask for more and keep only articles.
+        const max = int(args.max, 5, 1, 10)
+        const options = { topic: 'general', country: 'south korea', include_published_date: true, time_range: query ? 'week' : 'day' }
+        const find = (s: { query: string; include_domains: string[] }) => search(ctx, s.query, 20, { ...options, include_domains: s.include_domains })
+        const found = await Promise.allSettled((query ? PRESS.map((include_domains) => ({ query, include_domains })) : TODAY).map(find))
+        const lists = found.flatMap((f) => (f.status === 'fulfilled' ? [f.value.items] : []))
+        if (!lists.length) throw (found[0] as PromiseRejectedResult).reason
+        let items = pickNews(lists, query).slice(0, max)
+        // Results vary between the same press searched in parts or whole; a third look often fills the gap.
+        if (query && items.length < max) {
+          const more = await find({ query, include_domains: PRESS.flat() }).catch(() => null)
+          if (more) items = pickNews([...lists, more.items], query).slice(0, max)
+        }
+        return { ok: true, summary: listSummary(query ? `'${query}' 뉴스` : '오늘의 주요 뉴스', items, line), data: { items: items.map(({ title, time, link }) => ({ title, time, link })) } }
       },
     },
   })
