@@ -35,6 +35,7 @@ export function sheetsConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetc
       append_row: { id: '시트 링크 또는 ID (JARVIS가 만든 시트)', query: '시트 이름 (선택)', values: '추가할 값 (쉼표로 구분)' },
     },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async read_sheet(ctx, args) {

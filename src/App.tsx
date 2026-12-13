@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { ChatError, setToken, streamChat, type Message } from './lib/chat'
 import MemoryPanel from './MemoryPanel'
 import ConnectorsPanel from './ConnectorsPanel'
-import { restoreConnections, savedScopes } from './lib/connectors'
 import { useVoice } from './lib/voice'
 import HoloAvatar from './HoloAvatar'
 import ActionCard from './ActionCard'
@@ -95,11 +94,6 @@ export default function App() {
     voice.speak(late ? `놓친 알림이 있어요. ${r.text}` : `알림이에요. ${r.text}`, { force: true })
   })
 
-  // Reconnect apps the user connected before (the server forgets connections when it restarts; the login may still be valid).
-  useEffect(() => {
-    void restoreConnections()
-  }, [])
-
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages, loading])
@@ -132,7 +126,6 @@ export default function App() {
       if (looksLikeAction(content)) {
         let run: ActionRun | null
         try {
-          if (Object.keys(savedScopes()).length) await restoreConnections() // the server may have restarted (Render free sleeps)
           const recent = messages.slice(-3).map((m) => `${m.role === 'user' ? '사용자' : 'JARVIS'}: ${m.content.slice(0, 300)}`)
           const out = await actionsApi.plan(content, project, ctrl.signal, recent)
           run = out.kind === 'run' ? out.run : null // planner says it's not a task: answer as chat

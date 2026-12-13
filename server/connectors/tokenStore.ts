@@ -2,10 +2,21 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 /**
+ * Secret that encrypts saved logins: CONNECTOR_TOKEN_KEY, else derived from the server-only Supabase key
+ * (a copy of the database alone can't be decrypted; changing that key means logging in again). Null = don't save.
+ */
+export function tokenSecret(env: Record<string, string | undefined> = process.env): string | null {
+  const own = env.CONNECTOR_TOKEN_KEY || ''
+  if (own.length >= 16) return own
+  const service = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || ''
+  return service ? createHash('sha256').update(`jarvis-connector-tokens\n${service}`).digest('hex') : null
+}
+
+/**
  * OAuth token storage. Tokens never go to the browser.
  * - Default: in memory (lost when the server restarts; Render free sleeps after idle, so re-login is needed).
  * - Durable: Supabase table connector_tokens (005_connector_tokens.sql, a NEW table; existing tables untouched),
- *   used only when CONNECTOR_TOKEN_KEY is set. Tokens are encrypted with AES-256-GCM before saving.
+ *   used when tokenSecret() gives a key. Tokens are encrypted with AES-256-GCM before saving.
  */
 export type TokenSet = { accessToken: string; refreshToken?: string; expiresAt: number; scopes: string[] }
 
@@ -53,19 +64,26 @@ export function decrypt(secret: string, box: string): string {
 export function supabaseTokenStore(db: SupabaseClient, secret: string): TokenStore {
   const mem = memoryTokenStore()
   let warned = false
+  // This server is the only writer, so a value read once stays right. Failed reads are tried again.
+  const loaded = new Set<string>()
   const fallback = (err: unknown) => {
     if (!warned) console.error('[connectors] token table unavailable, using memory (run 005_connector_tokens.sql):', err instanceof Error ? err.message : err)
     warned = true
   }
   const table = () => db.from('connector_tokens')
   return {
-    persistent: true,
+    /** False once the table turned out to be missing or unreachable: logins then live in memory only. */
+    get persistent() {
+      return !warned
+    },
     async get(u, p) {
+      if (loaded.has(`${u}\n${p}`)) return mem.get(u, p)
       try {
         const { data, error } = await table().select('data').eq('user_id', u).eq('provider', p).maybeSingle()
         if (error) throw new Error(error.message)
-        if (!data) return mem.get(u, p)
-        return JSON.parse(decrypt(secret, (data as { data: string }).data)) as TokenSet
+        if (data && !(await mem.get(u, p))) await mem.set(u, p, JSON.parse(decrypt(secret, (data as { data: string }).data)) as TokenSet)
+        loaded.add(`${u}\n${p}`)
+        return mem.get(u, p)
       } catch (err) {
         fallback(err)
         return mem.get(u, p)

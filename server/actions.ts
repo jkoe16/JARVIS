@@ -272,7 +272,7 @@ function formatResult(summary: string, data: unknown): string {
 function connectorError(app: string, cap: Capability, r: { error?: string; code?: string }): string {
   if (r.code === 'not_connected') return `${app}이(가) 연결되어 있지 않습니다. 상단 '앱' 버튼에서 ${app}을(를) 연결하세요.`
   if (r.code === 'permission_denied') return `${app} '${SCOPE_KO[cap.scope] ?? cap.scope}' 권한이 꺼져 있습니다. 상단 '앱' 버튼에서 권한을 켜고 다시 연결하세요.`
-  if (r.code === 'auth_required') return `${app} 로그인이 만료되었거나 추가 승인이 필요합니다. 상단 '앱' 버튼에서 다시 연결하세요.`
+  if (r.code === 'auth_required') return `${app} 로그인이 만료되었거나 추가 승인이 필요합니다. 상단 '앱' 버튼에서 Google에 다시 로그인하세요.`
   return r.error ?? `${app} 실행 중 오류가 발생했습니다.`
 }
 

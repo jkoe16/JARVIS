@@ -65,6 +65,7 @@ export function driveConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetch
       share_file: { query: '파일 이름 (정확히 1개일 때만)', id: '파일 ID (선택)', email: '공유할 사람 이메일', role: '권한 (reader 또는 writer, 기본 reader)' },
     },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async search_files(ctx, args) {

@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useState } from 'react'
-import { SCOPE_KO, connectorsApi, saveScopes, savedScopes, type Connector, type Scope } from './lib/connectors'
+import { SCOPE_KO, connectorsApi, type Connector, type GoogleStatus, type Scope } from './lib/connectors'
 
 const chip = 'shrink-0 whitespace-nowrap rounded-md border border-cyan-400/20 px-2.5 py-1 text-xs text-cyan-200 transition hover:border-cyan-300/50 hover:bg-cyan-400/10 disabled:opacity-40'
 const STATE_KO: Record<Connector['state'], [string, string]> = {
   connected: ['연결됨', 'bg-teal-500/15 text-teal-200'],
-  disconnected: ['연결 안 됨', 'bg-slate-500/15 text-slate-300'],
+  disconnected: ['꺼짐', 'bg-slate-500/15 text-slate-300'],
   error: ['오류', 'bg-rose-500/15 text-rose-200'],
   unavailable: ['사용 불가', 'bg-slate-500/15 text-slate-400'],
 }
 
-/** App connections: connect (Google login in a new tab), choose permissions, disconnect. */
+/**
+ * Apps turn themselves on (server: connectors/auto.ts): API-key apps when the key is set, Google apps after one login.
+ * Here the user logs in to Google once, and turns apps or permissions off.
+ */
 export default function ConnectorsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [apps, setApps] = useState<Connector[]>([])
-  const [google, setGoogle] = useState<{ configured: boolean; tokenStorage: string } | null>(null)
+  const [google, setGoogle] = useState<GoogleStatus | null>(null)
   const [openToPublic, setOpenToPublic] = useState(false)
   const [chosen, setChosen] = useState<Record<string, Scope[]>>({})
-  const [waiting, setWaiting] = useState<string | null>(null) // app whose login tab is open
+  const [waiting, setWaiting] = useState(false) // the Google login tab is open
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -26,8 +29,8 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
       setApps(list.connectors)
       setGoogle(status.google)
       setOpenToPublic(Boolean(status.openToPublic))
-      const saved = savedScopes()
-      setChosen(Object.fromEntries(list.connectors.map((c) => [c.id, (c.state === 'connected' ? c.grantedScopes : (saved[c.id] ?? ['read'])) as Scope[]])))
+      if (status.google.complete) setWaiting(false)
+      setChosen(Object.fromEntries(list.connectors.map((c) => [c.id, (c.state === 'connected' ? c.grantedScopes : c.capabilities.map((x) => x.scope)) as Scope[]])))
     } catch (e) {
       setError(e instanceof Error ? e.message : '앱 목록을 불러오지 못했습니다.')
     }
@@ -40,43 +43,51 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
     void load()
   }, [open, load])
 
-  async function connect(app: Connector, scopes: Scope[], openLogin = true) {
+  // Back from the Google tab: show the apps that just turned on.
+  useEffect(() => {
+    if (!open || !waiting) return
+    const back = () => void load()
+    window.addEventListener('focus', back)
+    return () => window.removeEventListener('focus', back)
+  }, [open, waiting, load])
+
+  async function act(fn: () => Promise<string | null>) {
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
+      const done = await fn()
+      await load()
+      setNotice(done)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '처리 중 오류가 발생했습니다.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  function openLogin(authUrl: string) {
+    window.open(authUrl, '_blank', 'noopener')
+    setWaiting(true)
+    return null
+  }
+  const googleLogin = () => act(async () => openLogin((await connectorsApi.googleLogin()).authUrl))
+  const googleLogout = () =>
+    act(async () => {
+      await connectorsApi.googleLogout()
+      return 'Google에서 로그아웃했습니다. Google 앱이 모두 꺼집니다.'
+    })
+  const turnOn = (app: Connector, scopes: Scope[]) =>
+    act(async () => {
       const r = await connectorsApi.connect(app.id, scopes)
-      if (r.ok) {
-        saveScopes(app.id, scopes)
-        setWaiting(null)
-        setNotice(`${app.name} 연결됨 (${scopes.map((s) => SCOPE_KO[s]).join(', ')})`)
-      } else if (r.code === 'auth_required' && r.authUrl) {
-        if (openLogin) {
-          window.open(r.authUrl, '_blank', 'noopener')
-          setWaiting(app.id)
-        } else setError('아직 로그인이 확인되지 않았습니다. 새 탭에서 승인을 마쳤는지 확인하세요.')
-      } else setError(r.error)
-      await load()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '연결 중 오류가 발생했습니다.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function disconnect(app: Connector) {
-    setBusy(true)
-    try {
+      if (r.ok) return `${app.name} 켜짐 (${scopes.map((s) => SCOPE_KO[s]).join(', ')})`
+      if (r.code === 'auth_required' && r.authUrl) return openLogin(r.authUrl)
+      throw new Error(r.error)
+    })
+  const turnOff = (app: Connector) =>
+    act(async () => {
       await connectorsApi.disconnect(app.id)
-      saveScopes(app.id, null)
-      setNotice(`${app.name} 연결을 해제했습니다.`)
-      await load()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '연결 해제 중 오류가 발생했습니다.')
-    } finally {
-      setBusy(false)
-    }
-  }
+      return `${app.name}을(를) 껐습니다. 다시 켤 때까지 꺼져 있습니다.`
+    })
 
   if (!open) return null
   return (
@@ -102,12 +113,36 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
               Google 연결 설정이 없습니다. 서버 환경변수 GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI를 등록하세요 (docs/connectors-google.md).
             </p>
           )}
-          {google?.configured && google.tokenStorage === 'memory' && (
-            <p className="text-[11px] text-slate-500">로그인 정보가 서버 메모리에만 저장됩니다. 서버가 재시작되면 다시 로그인해야 할 수 있습니다.</p>
+          {google?.configured && !openToPublic && (
+            <section className="space-y-2 rounded-xl border border-cyan-400/25 bg-navy-900/60 p-3">
+              <h3 className="text-sm font-medium text-slate-100">Google 계정 {google.loggedIn ? '로그인됨' : '로그인 필요'}</h3>
+              <p className="text-xs text-slate-400">
+                {google.complete
+                  ? '모든 Google 앱이 자동으로 연결됩니다.'
+                  : google.loggedIn
+                    ? '아직 허용하지 않은 권한이 있습니다. 한 번 더 허용하면 나머지 Google 앱도 켜집니다.'
+                    : '한 번만 로그인하면 Gmail, 캘린더, 드라이브 등 모든 Google 앱이 자동으로 연결됩니다.'}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {!google.complete && (
+                  <button disabled={busy} onClick={googleLogin} className={chip}>
+                    {google.loggedIn ? '나머지 권한 허용' : 'Google 로그인'}
+                  </button>
+                )}
+                {google.loggedIn && (
+                  <button disabled={busy} onClick={googleLogout} className={chip}>
+                    로그아웃
+                  </button>
+                )}
+              </div>
+              {waiting && <p className="text-[11px] text-amber-100/80">새 탭에서 승인을 마치고 돌아오면 자동으로 반영됩니다.</p>}
+              {google.tokenStorage === 'memory' && <p className="text-[11px] text-amber-100/80">로그인이 서버 메모리에만 있어 서버가 재시작되면 다시 로그인해야 합니다.</p>}
+            </section>
           )}
           {apps.map((app) => {
             const scopes = [...new Set(app.capabilities.map((c) => c.scope))] as Scope[]
             const sel = chosen[app.id] ?? ['read']
+            const needsLogin = app.auth === 'oauth' && !google?.loggedIn
             const [stateText, stateStyle] = STATE_KO[app.state]
             const changed = app.state === 'connected' && (sel.length !== app.grantedScopes.length || sel.some((s) => !app.grantedScopes.includes(s)))
             return (
@@ -137,28 +172,22 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
                   ))}
                 </fieldset>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {app.state !== 'connected' && (
-                    <button disabled={busy} onClick={() => connect(app, sel)} className={chip}>
-                      연결
+                  {app.state !== 'connected' && !needsLogin && (
+                    <button disabled={busy} onClick={() => turnOn(app, sel)} className={chip}>
+                      켜기
                     </button>
                   )}
                   {changed && (
-                    <button disabled={busy} onClick={() => connect(app, sel)} className={chip}>
+                    <button disabled={busy} onClick={() => turnOn(app, sel)} className={chip}>
                       권한 적용
                     </button>
                   )}
-                  {waiting === app.id && (
-                    <button disabled={busy} onClick={() => connect(app, sel, false)} className={`${chip} border-amber-300/40 text-amber-100`}>
-                      로그인 완료 확인
-                    </button>
-                  )}
                   {app.state === 'connected' && (
-                    <button disabled={busy} onClick={() => disconnect(app)} className={chip}>
-                      연결 해제
+                    <button disabled={busy} onClick={() => turnOff(app)} className={chip}>
+                      끄기
                     </button>
                   )}
                 </div>
-                {waiting === app.id && <p className="text-[11px] text-amber-100/80">새 탭에서 Google 로그인과 권한 승인을 마친 뒤 "로그인 완료 확인"을 누르세요.</p>}
                 {app.error && app.state !== 'connected' && <p className="text-[11px] text-rose-200/80">{app.error}</p>}
               </section>
             )

@@ -10,12 +10,17 @@ const NOW = new Date('2026-12-07T01:00:00Z') // Monday 10:00 in Seoul
 const DAYS = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13']
 
 type Call = URL
-function fakeFetch(opts: { geo?: Record<string, unknown[]>; down?: boolean; airDown?: boolean } = {}) {
+// MET Norway shape (UTC times). 12/7 10:00 KST now, 12/7 15:00, then 12/8 KST: dry morning, 4 mm of rain at noon.
+const met = (time: string, t: number, symbol_code: string, mm: number) => ({ time, data: { instant: { details: { air_temperature: t, apparent_air_temperature: t - 4 } }, next_1_hours: { summary: { symbol_code }, details: { precipitation_amount: mm } } } })
+const MET = { properties: { timeseries: [met('2026-12-07T01:00:00Z', 2.6, 'clearsky_day', 0), met('2026-12-07T06:00:00Z', 6.8, 'fair_day', 0), met('2026-12-07T21:00:00Z', 1.2, 'cloudy', 0), met('2026-12-08T03:00:00Z', 8.9, 'rain', 4)] } }
+function fakeFetch(opts: { geo?: Record<string, unknown[]>; down?: boolean; airDown?: boolean; limited?: boolean } = {}) {
   const calls: Call[] = []
   const fn = (async (input: string | URL) => {
     const url = new URL(String(input))
     calls.push(url)
     if (opts.down) return new Response('busy', { status: 503 })
+    if (url.hostname === 'api.met.no') return Response.json(MET)
+    if (opts.limited && url.hostname === 'api.open-meteo.com') return new Response('limit', { status: 429 })
     if (url.hostname === 'geocoding-api.open-meteo.com') {
       const key = `${url.searchParams.get('name')}|${url.searchParams.get('countryCode') ?? ''}`
       return Response.json({ results: opts.geo?.[key] })
@@ -146,4 +151,16 @@ test('미세먼지: 한국 예보 등급(둘 중 나쁜 쪽), 자료가 없거�
   assert.ok(out.kind === 'run' && out.run.status === 'succeeded')
   assert.match(out.run.report, /비 올 확률 10%\./)
   assert.doesNotMatch(out.run.report, /미세먼지/)
+})
+
+test('예비 날씨: Open-Meteo 한도를 넘으면 MET Norway 예보로 답한다', async () => {
+  const f = fakeFetch({ limited: true, airDown: true })
+  const e = engine(f.fn)
+  e.plan({ intent: 'action', goal: 'x', steps: [{ tool: 'get_weather', args: {} }, { tool: 'get_weather', args: { date: '2026-12-08' } }] })
+  const out = await e.actions.plan(U, '오늘이랑 내일 날씨', '')
+  assert.ok(out.kind === 'run' && out.run.status === 'succeeded', JSON.stringify(out))
+  // Today's forecast starts now, so the high and low cover only the rest of the day. There is no chance of rain, only an amount.
+  assert.match(out.run.report, /서울 오늘 12\/7\(월\): 지금 맑음, 3도 \(체감 -1도\), 남은 시간 최고 7도, 최저 3도\./)
+  assert.match(out.run.report, /서울 내일 12\/8\(화\): 비, 최고 9도, 최저 1도, 예상 강수량 4mm\. 우산을 챙기세요\./)
+  assert.equal(f.calls.filter((u) => u.hostname === 'api.met.no').length, 1) // same place: kept for a while, not asked twice
 })

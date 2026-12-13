@@ -44,6 +44,7 @@ export function docsConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetch)
       append_doc: { id: '문서 링크 또는 ID (JARVIS가 만든 문서)', query: '문서 이름 (선택)', content: '추가할 내용' },
     },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async read_doc(ctx, args) {

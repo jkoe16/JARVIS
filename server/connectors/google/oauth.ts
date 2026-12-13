@@ -5,7 +5,7 @@ import type { TokenSet, TokenStore } from '../tokenStore.js'
  * Google OAuth 2.0 (official web server flow + PKCE), shared by all Google connectors.
  * Env (server only): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI
  *   e.g. https://<your-app>.onrender.com/oauth/google/callback or http://localhost:3001/oauth/google/callback
- * Scopes are requested incrementally: only what the granted connector permissions need.
+ * The apps panel asks for every Google app at once (router.ts); a single app's connect asks only for what it still lacks.
  */
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -105,6 +105,13 @@ export class GoogleOAuth {
 
   async grantedScopes(userId: string): Promise<string[]> {
     return (await this.store.get(userId, PROVIDER))?.scopes ?? []
+  }
+
+  /** JARVIS permissions whose Google scopes (space separated) were all granted at login. */
+  async usable(userId: string, scopes: Record<string, string>): Promise<string[]> {
+    if (!this.configured) return []
+    const granted = new Set(await this.grantedScopes(userId))
+    return Object.keys(scopes).filter((perm) => scopes[perm].split(' ').every((s) => granted.has(s)))
   }
 
   /** A valid access token that has all `scopes`, refreshing if needed; otherwise GoogleAuthError with a login URL. */

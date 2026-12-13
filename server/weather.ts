@@ -1,7 +1,8 @@
 import type { Tool } from './actions.js'
+import { backupForecast } from './weatherBackup.js'
 
 /**
- * Weather (Open-Meteo: free for non-commercial use, no API key). Read only.
+ * Weather (Open-Meteo: free for non-commercial use, no API key; MET Norway when it fails). Read only.
  *   get_weather {place?, date?} -> now (today) or the day's forecast: sky, temperatures, chance of rain,
  *   and fine dust (PM10 / PM2.5, CAMS model forecast ~45 km, graded by the Korean forecast scale).
  * Places: a built-in table of Korean cities first (Korean names may not match the geocoder),
@@ -100,14 +101,24 @@ async function dustFor(fetchFn: typeof fetch, lat: unknown, lon: unknown, date: 
   }
 }
 
-type Forecast = {
+export type Forecast = {
+  /** The forecast starts now (MET Norway), so today's high and low leave out the hours already gone. */
+  fromNow?: boolean
   current?: { temperature_2m?: number; apparent_temperature?: number; weather_code?: number }
-  daily?: { time?: string[]; weather_code?: number[]; temperature_2m_max?: number[]; temperature_2m_min?: number[]; precipitation_probability_max?: number[] }
+  daily?: { time?: string[]; weather_code?: number[]; temperature_2m_max?: number[]; temperature_2m_min?: number[]; precipitation_probability_max?: number[]; precipitation_sum?: number[] }
 }
 
 export function weatherTools(opts: { fetchFn?: typeof fetch; now?: () => Date; defaultPlace?: string } = {}): Tool[] {
   const fetchFn = opts.fetchFn ?? fetch
   const now = opts.now ?? (() => new Date())
+  const backup = backupForecast(fetchFn)
+  const forecast = (url: string, lat: unknown, lon: unknown) =>
+    getJson<Forecast>(fetchFn, url).catch((err) =>
+      backup(lat, lon).catch((second) => {
+        console.error('[weather] backup failed:', second instanceof Error ? second.message : second)
+        throw err
+      }),
+    )
   const defaultPlace = () => opts.defaultPlace ?? (process.env.WEATHER_PLACE || '서울')
   return [
     {
@@ -142,26 +153,28 @@ export function weatherTools(opts: { fetchFn?: typeof fetch; now?: () => Date; d
           forecast_days: String(DAYS),
         })
         const today = date === seoulDate(now())
-        const [f, dust] = await Promise.all([getJson<Forecast>(fetchFn, `${FORECAST}?${params}`), dustFor(fetchFn, args.lat, args.lon, date, today)])
+        const [f, dust] = await Promise.all([forecast(`${FORECAST}?${params}`, args.lat, args.lon), dustFor(fetchFn, args.lat, args.lon, date, today)])
         const i = f.daily?.time?.indexOf(date) ?? -1
         if (i < 0) throw new Error('해당 날짜의 예보가 없습니다.')
         const d = f.daily!
         const hi = round(d.temperature_2m_max?.[i])
         const lo = round(d.temperature_2m_min?.[i])
         const rain = round(d.precipitation_probability_max?.[i])
+        const mm = round(d.precipitation_sum?.[i])
         const parts: string[] = []
         if (today && f.current) {
           const t = round(f.current.temperature_2m)
           const feel = round(f.current.apparent_temperature)
           parts.push(`지금 ${skyKo(f.current.weather_code)}, ${t}도${feel !== null && t !== null && Math.abs(feel - t) >= 3 ? ` (체감 ${feel}도)` : ''}`)
         } else parts.push(skyKo(d.weather_code?.[i]))
-        if (hi !== null && lo !== null) parts.push(`최고 ${hi}도, 최저 ${lo}도`)
+        if (hi !== null && lo !== null) parts.push(`${today && f.fromNow ? '남은 시간 ' : ''}최고 ${hi}도, 최저 ${lo}도`)
         if (rain !== null) parts.push(`비 올 확률 ${rain}%`)
+        if (mm) parts.push(`예상 강수량 ${mm}mm`)
         if (dust) {
           const nums = [dust.pm10 !== null ? `미세 ${dust.pm10}` : '', dust.pm25 !== null ? `초미세 ${dust.pm25}` : ''].filter(Boolean).join(', ')
           parts.push(`미세먼지 ${dust.grade}${nums ? ` (${nums})` : ''}`)
         }
-        const tips = [rain !== null && rain >= 50 ? '우산을 챙기세요.' : '', dust && (dust.grade === '나쁨' || dust.grade === '매우나쁨') ? '마스크를 챙기세요.' : '']
+        const tips = [(rain !== null && rain >= 50) || mm ? '우산을 챙기세요.' : '', dust && (dust.grade === '나쁨' || dust.grade === '매우나쁨') ? '마스크를 챙기세요.' : '']
         const tip = tips.filter(Boolean).map((t) => ` ${t}`).join('')
         return {
           summary: `${args.place} ${dateLabel(date, now())}: ${parts.join(', ')}.${tip}`,

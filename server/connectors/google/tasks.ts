@@ -36,6 +36,7 @@ export function tasksConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fetch
       complete_task: { query: '완료할 할 일 이름 (정확히 1개일 때만)' },
     },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async list_tasks(ctx, args) {

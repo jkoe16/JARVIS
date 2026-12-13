@@ -22,6 +22,7 @@ export function youtubeConnector(oauth: GoogleOAuth, fetchFn: typeof fetch = fet
     caps: 'search_videos:r:영상 검색',
     args: { search_videos: { query: '검색어', max: '개수 (선택, 1~10, 기본 5)' } },
     connect: (ctx) => g.connect(ctx),
+    available: g.available,
     mapError: googleAuthError,
     handlers: {
       async search_videos(ctx, args) {

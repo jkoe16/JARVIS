@@ -276,6 +276,7 @@ const connectors = createConnectors({ db: memory.db, openToPublic: !ACCESS_TOKEN
 // Reminders: saved by the task engine (approved), fired by the open page (notification + voice).
 const reminders = fallbackReminderStore(memory.db ? supabaseReminderStore(memory.db) : null)
 const actions = createActions({ store: memory.projectStore, db: memory.db, generateJson, describeError, connectors: connectors.manager, extraTools: [...reminderTools(reminders), ...weatherTools()] })
+app.use(['/api/actions', '/api/connectors'], connectors.autoConnect)
 app.use('/api', actions.router)
 app.use('/api', remindersRouter(reminders))
 app.use('/api', connectors.router)
