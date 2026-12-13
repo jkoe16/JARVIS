@@ -40,5 +40,5 @@ test('키가 있는 앱은 JARVIS를 열기만 해도 연결되어 있다', asyn
   const res = await fetch(`${base}/connectors?mode=real`, { headers: { 'x-access-token': 'test-token' } })
   const { connectors } = (await res.json()) as { connectors: { id: string; state: string }[] }
   assert.equal(connectors.find((c) => c.id === 'web-search')?.state, 'connected')
-  assert.equal(connectors.find((c) => c.id === 'naver-news')?.state, 'disconnected') // no key
+  assert.equal(connectors.find((c) => c.id === 'youtube')?.state, 'disconnected') // no key
 })

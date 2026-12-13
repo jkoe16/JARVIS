@@ -37,3 +37,16 @@ test('웹 검색: 무료 한도(432, 433, 429)를 넘으면 한도 안내, 재�
     assert.equal(s.calls.length, 1)
   }
 })
+
+test('뉴스 검색: 최근 7일 뉴스만, 제목·한국 시간·링크를 보여준다', async () => {
+  const s = setup({ json: { results: [{ title: 'AI 새 소식', url: 'https://news.example.com/1', published_date: 'Sat, 12 Dec 2026 08:53:00 GMT' }, { title: '날짜 없음', url: 'https://news.example.com/2' }] } })
+  await s.m.connect(U, 'web-search')
+  const r = await run(s.m, 'web-search', 'search_news', { query: '인공지능', max: 3 })
+  assert.equal((r as { summary: string }).summary, "'인공지능' 뉴스 2개\n· AI 새 소식 (12/12(토) 17:53)\n  https://news.example.com/1\n· 날짜 없음\n  https://news.example.com/2")
+  const body = JSON.parse(s.calls[0].body)
+  assert.equal(body.topic, 'news')
+  assert.equal(body.time_range, 'week')
+  assert.equal(body.search_depth, 'basic') // 1 credit
+  assert.equal(body.max_results, 3)
+  assert.equal((await run(s.m, 'web-search', 'search_news', {})).code, 'invalid_args')
+})

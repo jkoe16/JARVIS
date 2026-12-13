@@ -347,9 +347,7 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
   · "30분 뒤", "2시간 후"처럼 상대 시간이면 in_minutes(분)만 쓴다 (2시간 = 120). 시각을 말하면 at에 YYYY-MM-DDTHH:mm (한국 시간)을 [오늘] 기준으로 계산해 쓴다. 둘 다 쓰지 않는다.
   · "내일 9시"처럼 오전·오후가 없으면 [오늘]의 지금 시간 이후 가장 가까운 시각으로 정한다. 시간을 말하지 않았으면 intent "clarify", message "몇 시에 알려 드릴까요?".
   · text는 알릴 내용만 짧게 ("빨래 꺼내기"). 알림 목록은 list_reminders, 알림 취소는 cancel_reminder {"text": 알림 내용}.
-- 뉴스([도구]에 naver-news.* 가 있을 때):
-  · 뉴스 찾기는 naver-news.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스"만 말하면 네이버 검색은 주제가 필요하므로 intent "clarify", message "어떤 주제의 뉴스를 찾을까요?".
-  · 기본은 최신순(sort 생략). "관련 있는", "정확한"이라고 하면 sort "relevance". 개수를 말하면 max에 쓴다.
+- 뉴스([도구]에 web-search.search_news가 있을 때): 뉴스·기사 찾기는 web-search.search_news. query는 사용자가 말한 주제 (예: "AI 뉴스 알려줘" → {"query":"AI"}). 주제 없이 "오늘 뉴스"만 말하면 query "한국 주요 뉴스". 개수를 말하면 max에 쓴다.
 - 웹 검색([도구]에 web-search.search_web이 있을 때): "검색해줘", "인터넷에서 찾아줘"는 web-search.search_web. query는 찾을 내용만 짧게 쓴다. 메일·파일·뉴스·영상·연락처처럼 다른 앱을 말했으면 그 앱의 도구를 쓴다.
 - Google 할 일(google-tasks.*)은 사용자가 "구글 할 일", "구글 태스크"라고 말했을 때만 쓴다. 그냥 "작업", "할 일"은 프로젝트 작업 도구를 쓴다.
 - 날씨·미세먼지([도구]에 get_weather가 있을 때. "날씨", "기온", "비 와?", "우산 필요해?", "추워?", "미세먼지", "공기 어때", "마스크 써야 해?"):
@@ -386,8 +384,8 @@ export const PLANNER_PROMPT = `너는 JARVIS의 작업 계획기다. 사용자 �
 예시 ([오늘]이 2026-12-07 (월) 10:00일 때):
 - "30분 뒤에 빨래 꺼내라고 알려줘" → {"intent":"action","goal":"빨래 알림","steps":[{"tool":"add_reminder","args":{"text":"빨래 꺼내기","in_minutes":30}}]}
 - "내일 아침 9시에 회의 준비 알려줘" → {"intent":"action","goal":"회의 준비 알림","steps":[{"tool":"add_reminder","args":{"text":"회의 준비","at":"2026-12-08T09:00"}}]}
-예시 (네이버 뉴스가 연결되어 있을 때):
-- "인공지능 뉴스 3개 알려줘" → {"intent":"action","goal":"인공지능 뉴스","steps":[{"tool":"naver-news.search_news","args":{"query":"인공지능","max":3}}]}
+예시 (웹 검색이 연결되어 있을 때):
+- "인공지능 뉴스 3개 알려줘" → {"intent":"action","goal":"인공지능 뉴스","steps":[{"tool":"web-search.search_news","args":{"query":"인공지능","max":3}}]}
 예시 (날씨, [오늘]이 2026-12-07 (월)일 때):
 - "오늘 날씨 어때?" → {"intent":"action","goal":"오늘 날씨","steps":[{"tool":"get_weather","args":{}}]}
 - "오늘 미세먼지 어때?" → {"intent":"action","goal":"오늘 미세먼지","steps":[{"tool":"get_weather","args":{}}]}

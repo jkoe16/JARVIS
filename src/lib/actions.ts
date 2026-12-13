@@ -65,7 +65,7 @@ export function looksLikeAction(text: string): boolean {
     /(찾아|검색|보여|알려|확인|읽어|열어|조회|목록|만들어|작성|추가|등록|올려|업로드|저장|수정|바꿔|삭제|지워|공유|보내|전송|남겨|달아)/.test(t)
   // Daily briefing: "오늘 브리핑", "브리핑해줘", "하루 요약" (today's events, unread mail and open tasks at once).
   const briefing = /(브리핑|하루요약|오늘요약|일일요약)/.test(t)
-  // News (네이버 뉴스 connector): "AI 뉴스 알려줘", "오늘 주요 기사 보여줘".
+  // News (web search connector): "AI 뉴스 알려줘", "오늘 주요 기사 보여줘".
   const news = /(뉴스|기사|헤드라인)/.test(t) && /(알려|보여|찾아|검색|확인|요약|뭐|있어|읽어)/.test(t)
   // Reminders: "30분 뒤에 빨래 알려줘", "내일 9시에 깨워줘", "알림 목록 보여줘", "빨래 알림 취소해줘".
   const reminder =
