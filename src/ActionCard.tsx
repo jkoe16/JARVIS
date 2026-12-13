@@ -32,6 +32,8 @@ export default function ActionCard({ run, onApprove, onCancel }: { run: ActionRu
         <span className="min-w-0 text-sm text-slate-300">{head}</span>
       </div>
       {run.status === 'rejected' && run.report.split('\n').length > 1 && <p className="whitespace-pre-wrap text-sm text-rose-200">{run.report.split('\n').slice(1).join('\n')}</p>}
+      {/* Failed before any step ran (e.g. the planning AI was busy): the report is the only place with the reason. */}
+      {run.status === 'failed' && !run.steps.length && <p className="whitespace-pre-wrap text-sm text-rose-200">{run.report}</p>}
       {run.steps.length > 0 && (
         <ol className="space-y-1.5">
           {run.steps.map((s, i) => (
