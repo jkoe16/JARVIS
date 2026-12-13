@@ -15,3 +15,8 @@ test('일반 대화와 조언 요청은 채팅으로 간다', () => {
   for (const s of ['안녕', '작업 순서를 어떻게 정할까?', '검색 엔진이 뭐야?', '유튜브 좋아해?', '슬라이드 잘 만드는 방법 알려줘'])
     assert.equal(looksLikeAction(s), false, s)
 })
+
+test('카카오톡: 보내기 명령은 작업으로, 이야기는 대화로', () => {
+  for (const s of ['카톡으로 나한테 우유 사기 보내줘', '카카오톡으로 회의 2시라고 보내줘', '내일 일정 카톡으로 전송해줘']) assert.equal(looksLikeAction(s), true, s)
+  for (const s of ['카톡이 뭐야?', '카카오 주가 어떻게 생각해?']) assert.equal(looksLikeAction(s), false, s)
+})

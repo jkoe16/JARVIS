@@ -9,7 +9,9 @@ async function withServer(openToPublic: boolean, fn: (base: string) => Promise<v
   const app = express()
   app.use(express.json())
   app.use((_req, res, next) => { res.locals.userId = 'default'; next() })
-  app.use(createConnectors({ openToPublic }).router)
+  const c = createConnectors({ openToPublic })
+  app.use(c.publicRouter)
+  app.use(c.router)
   const server = app.listen(0)
   await new Promise((r) => server.once('listening', r))
   try {
@@ -39,5 +41,25 @@ test('잠긴 서버에서는 평소처럼 연결을 시도한다', async () => {
 
 test('새 앱이 실제 앱으로 등록되어 있다', () => {
   const real = createConnectors().manager.list('u', { mode: 'real' }).map((c) => c.id)
-  for (const id of ['google-sheets', 'google-slides', 'google-contacts', 'google-tasks', 'youtube', 'web-search']) assert.ok(real.includes(id), id)
+  for (const id of ['google-sheets', 'google-slides', 'google-contacts', 'google-tasks', 'youtube', 'web-search', 'kakaotalk']) assert.ok(real.includes(id), id)
+})
+
+test('카카오 로그인: 상태를 알려주고, 로그인 주소를 주고, 잘못된 복귀와 잠금 없는 서버는 거부한다', async () => {
+  Object.assign(process.env, { KAKAO_REST_API_KEY: 'rest', KAKAO_REDIRECT_URI: 'http://localhost:3001/oauth/kakao/callback' })
+  try {
+    const login = async (base: string) => fetch(`${base}/connectors/kakao/login`, { method: 'POST' })
+    await withServer(false, async (base) => {
+      const status = (await (await fetch(`${base}/connectors/status`)).json()) as { kakao: unknown }
+      assert.deepEqual(status.kakao, { configured: true, loggedIn: false })
+      assert.match(((await (await login(base)).json()) as { authUrl: string }).authUrl, /^https:\/\/kauth\.kakao\.com\/oauth\/authorize\?/)
+      assert.equal((await fetch(`${base}/connectors/kakao/logout`, { method: 'POST' })).status, 200)
+      const back = await fetch(`${base}/oauth/kakao/callback?code=c&state=wrong`)
+      assert.equal(back.status, 400)
+      assert.match(await back.text(), /만료되었거나/)
+    })
+    await withServer(true, async (base) => assert.equal((await login(base)).status, 403))
+  } finally {
+    delete process.env.KAKAO_REST_API_KEY
+    delete process.env.KAKAO_REDIRECT_URI
+  }
 })
