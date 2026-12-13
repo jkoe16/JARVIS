@@ -3,6 +3,10 @@
 비용: Google Cloud 프로젝트와 Gmail API는 무료입니다. 결제 계정을 연결하지 마세요.
 API 키와 비밀값은 채팅에 붙여넣지 말고 Render 환경변수에만 입력하세요.
 
+## 0. 접근 잠금 (먼저, 필수)
+Render 환경변수 `APP_ACCESS_TOKEN`에 긴 임의 문자열을 넣으세요. 이 값이 없으면 주소를 아는 누구나 JARVIS를 쓸 수 있어서, 서버가 Google 계정 연결을 거부합니다.
+JARVIS를 열면 같은 값을 한 번 입력합니다. 첫 번째 토큰은 지금까지의 기억을 그대로 이어서 사용합니다.
+
 ## 1. Google Cloud 프로젝트
 1. https://console.cloud.google.com 접속 → 상단 프로젝트 선택 → **새 프로젝트** → 이름 `JARVIS` → 만들기
 2. **API 및 서비스 → 라이브러리** → `Gmail API` 검색 → **사용**
@@ -61,6 +65,11 @@ JARVIS에서 앱을 연결하거나 권한을 켤 때마다 Google 승인 화면
 |---|---|---|---|
 | Google Drive | Google Drive API | `drive.metadata.readonly` / - / `drive.file` | 조회는 이름·링크만. 업로드·휴지통 이동·공유는 JARVIS가 만든 파일에만, 승인 후 실행 |
 | Google Docs | Google Docs API (+ Drive API) | `documents.readonly` + `drive.metadata.readonly` / `drive.file` / - | 읽기는 이름 또는 링크로. 작성은 새 문서, 내용 추가는 JARVIS가 만든 문서만 |
+| Google Sheets | Google Sheets API (+ Drive API) | `spreadsheets.readonly` + `drive.metadata.readonly` / `drive.file` / - | 행 추가는 JARVIS가 만든 시트만. 값은 수식이 아닌 글자로 저장 |
+| Google Slides | Google Slides API (+ Drive API) | `presentations.readonly` + `drive.metadata.readonly` / `drive.file` / - | 글자 읽기, 새 발표자료 작성 |
+| Google Contacts | People API | `contacts.readonly` / `contacts` / - | 검색과 추가만. 수정·삭제 기능 없음 |
+| Google Tasks | Google Tasks API | `tasks.readonly` / `tasks` / - | 기본 목록만. JARVIS 프로젝트 작업과 별개 |
+| YouTube | YouTube Data API v3 | `youtube.readonly` / - / - | 영상 검색만. 하루 무료 할당량이 있음 |
 
 ## API (서버, `x-access-token` 필요)
 - `GET /api/connectors/status` – Google 설정 여부, 토큰 저장 방식

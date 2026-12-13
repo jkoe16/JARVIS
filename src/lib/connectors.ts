@@ -27,7 +27,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const connectorsApi = {
   list: () => api<{ connectors: Connector[] }>('/connectors?mode=real'),
-  status: () => api<{ google: { configured: boolean; tokenStorage: 'supabase' | 'memory' } }>('/connectors/status'),
+  status: () => api<{ google: { configured: boolean; tokenStorage: 'supabase' | 'memory' }; openToPublic?: boolean }>('/connectors/status'),
   connect: (id: string, scopes: string[]) => api<ConnectResult>(`/connectors/${id}/connect`, { method: 'POST', body: JSON.stringify({ scopes }) }),
   disconnect: (id: string) => api<{ ok: boolean }>(`/connectors/${id}/disconnect`, { method: 'POST' }),
 }

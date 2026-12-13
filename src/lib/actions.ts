@@ -34,12 +34,14 @@ export const RUN_STATUS_KO: Record<ActionRun['status'], string> = {
  * Anything the planner decides is not a task falls back to normal chat.
  */
 /** App names that send a command to the task engine (with a verb). Extend when a connector is added. */
-const APP_WORDS = /(구글드라이브|드라이브|drive|구글문서|구글독스|docs|문서)/i
+const APP_WORDS = /(구글드라이브|드라이브|drive|구글문서|구글독스|docs|문서|시트|sheets|슬라이드|slides|발표자료|연락처|주소록|전화번호|구글태스크|구글할일|유튜브|youtube)/i
 
 export function looksLikeAction(text: string): boolean {
   const t = text.replace(/\s+/g, '')
   // "내일 날씨 어떻게 돼?" asks for the forecast, not advice.
   if (/(날씨|기온|예보).*어떻게(돼|될|되)/.test(t)) return true
+  // An explicit web search (Tavily), even for advice: "김치 담그는 방법 검색해줘", "인터넷에서 환율 찾아줘".
+  if (/검색(해줘|해주|해봐|좀)/.test(t) || /(인터넷|웹)에서.*(찾아|검색|알아봐)/.test(t)) return true
   if (/어떻게|방법|왜|추천|조언/.test(t)) return false
   const subject = /(작업|할일|태스크|task|todo|프로젝트)/i.test(t)
   const verb = /(등록|추가|넣어|만들어|완료|끝났|끝냈|마쳤|시작|진행중|보류|바꿔|변경|상태|목록|보여|알려|조회|리스트|확인|뭐있|뭐야|남았|처리)/.test(t)

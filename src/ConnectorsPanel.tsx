@@ -13,6 +13,7 @@ const STATE_KO: Record<Connector['state'], [string, string]> = {
 export default function ConnectorsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [apps, setApps] = useState<Connector[]>([])
   const [google, setGoogle] = useState<{ configured: boolean; tokenStorage: string } | null>(null)
+  const [openToPublic, setOpenToPublic] = useState(false)
   const [chosen, setChosen] = useState<Record<string, Scope[]>>({})
   const [waiting, setWaiting] = useState<string | null>(null) // app whose login tab is open
   const [busy, setBusy] = useState(false)
@@ -24,6 +25,7 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
       const [list, status] = await Promise.all([connectorsApi.list(), connectorsApi.status()])
       setApps(list.connectors)
       setGoogle(status.google)
+      setOpenToPublic(Boolean(status.openToPublic))
       const saved = savedScopes()
       setChosen(Object.fromEntries(list.connectors.map((c) => [c.id, (c.state === 'connected' ? c.grantedScopes : (saved[c.id] ?? ['read'])) as Scope[]])))
     } catch (e) {
@@ -90,6 +92,11 @@ export default function ConnectorsPanel({ open, onClose }: { open: boolean; onCl
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {notice && <p className="rounded-lg border border-teal-400/30 bg-teal-500/10 px-3 py-2 text-xs text-teal-100">{notice}</p>}
           {error && <p className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{error}</p>}
+          {openToPublic && (
+            <p className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              접근 잠금이 없습니다. 주소를 아는 누구나 기억과 대화를 볼 수 있습니다. 서버 환경변수 APP_ACCESS_TOKEN을 설정하세요. 그 전에는 Google 계정을 연결할 수 없습니다.
+            </p>
+          )}
           {google && !google.configured && (
             <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
               Google 연결 설정이 없습니다. 서버 환경변수 GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI를 등록하세요 (docs/connectors-google.md).
