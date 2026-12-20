@@ -8,6 +8,7 @@ import { createActions, seoulNow } from './actions.js'
 import { createConnectors } from './connectors/router.js'
 import { fallbackReminderStore, reminderTools, remindersRouter, supabaseReminderStore } from './reminders.js'
 import { weatherTools } from './weather.js'
+import { transcribeRouter } from './transcribe.js'
 
 const PORT = Number(process.env.PORT) || 3001
 // One or more comma-separated tokens; each token is a separate user with separate memories.
@@ -268,6 +269,7 @@ async function generateJson(system: string, user: string): Promise<string> {
 }
 
 const memory = createMemory(generateJson)
+app.use('/api', transcribeRouter(GROQ_API_KEY)) // after the access check, like everything else
 app.use('/api', memory.router)
 // App connector manager (separate module; in-memory state, no DB). Most apps are listed as 'planned' only.
 // RENDER is set by the host: there, no access token means anyone with the address can use the server.
