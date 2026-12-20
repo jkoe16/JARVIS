@@ -32,6 +32,7 @@ test('상태 확인 주소는 토큰 없이도 200 (막히면 Render 배포가 �
 
 test('나머지 API는 토큰이 없거나 틀리면 401, 맞으면 통과', async () => {
   for (const path of ['/memories', '/conversations', '/actions', '/connectors']) assert.equal(await status(path), 401, path)
+  assert.equal((await fetch(base + '/transcribe', { method: 'POST' })).status, 401)
   assert.equal(await status('/connectors', 'wrong'), 401)
   assert.equal(await status('/connectors', 'test-token'), 200)
 })
